@@ -1,0 +1,477 @@
+# ==========================================
+# Operating Systems
+# ==========================================
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+# Matches macOS custom folder "Icon\r" without ignoring legitimate "Icon" folders/components
+Icon[! -~]
+._*
+.DocumentRevisions-V100
+.fseventsd
+.Spotlight-V100
+.TemporaryItems
+.Trashes
+.VolumeIcon.icns
+.com.apple.timemachine.donotpresent
+.AppleDB
+.AppleDesktop
+Network Trash Folder
+Temporary Items
+.apdisk
+
+# Windows (including Office temporary lock files)
+Thumbs.db
+Thumbs.db:encryptable
+ehthumbs.db
+ehthumbs_vista.db
+*.stackdump
+[Dd]esktop.ini
+$RECYCLE.BIN/
+*.lnk
+~$*
+
+# Linux
+*~
+.fuse_hidden*
+.directory
+.Trash-*
+.nfs*
+nohup.out
+
+# ==========================================
+# IDEs, Editors & AI Assistants
+# ==========================================
+# VS Code (monorepo-safe)
+**/.vscode/*
+!**/.vscode/settings.json
+!**/.vscode/tasks.json
+!**/.vscode/launch.json
+!**/.vscode/extensions.json
+!**/.vscode/*.code-snippets
+*.code-workspace
+.history/
+
+# AI Coding Assistants (ignore local state/secrets; keep shared team rules)
+CLAUDE.local.md
+**/.claude/settings.local.json
+**/.claude/worktrees/
+**/.cursor/*
+!**/.cursor/rules/
+.aider*
+!.aider.conf.yml.example
+.continue/
+
+# JetBrains (IntelliJ, PyCharm, WebStorm, RustRover, GoLand, etc.)
+.idea/
+*.iml
+*.ipr
+*.iws
+out/
+cmake-build-*/
+
+# Zed
+**/.zed/*
+!**/.zed/settings.json
+!**/.zed/tasks.json
+!**/.zed/debug.json
+
+# Vim / Neovim (safeguarded against ignoring _*.svg or _*.sql partials)
+.*.s[a-v][a-z]
+[._]*.sw[a-p]
+[._]s[a-rt-v][a-z]
+[._]ss[a-gi-z]
+[._]sw[a-p]
+!*.svg
+!*.sql
+[._]*.un~
+Session.vim
+Sessionx.vim
+.netrwhist
+
+# Emacs
+\#*\#
+.\#*
+*.elc
+auto-save-list
+tramp
+
+# Sublime Text & Xcode
+*.sublime-workspace
+*.sublime-project
+xcuserdata/
+DerivedData/
+*.xccheckout
+*.moved-aside
+
+# ==========================================
+# Environment Variables, Credentials & Secrets
+# ==========================================
+# Environment files (keep templates & schemas tracked)
+.env
+.env.*
+.envrc
+.flaskenv
+.vars
+.dev.vars
+!.env*.example
+!.env*.sample
+!.env*.template
+!.env.defaults
+!.env.schema
+!.envrc.example
+!.dev.vars.example
+
+# Private Keys, TLS/SSL Certificates & Keystores
+*.pem
+*.key
+*.crt
+*.cer
+*.der
+*.csr
+*.crl
+*.p12
+*.pfx
+*.p7b
+*.p7c
+*.p7r
+*.p8
+*.spc
+*.jks
+*.keystore
+*.truststore
+*.bks
+
+# SSH, GPG / PGP & Age Keys
+id_rsa*
+id_dsa*
+id_ecdsa*
+id_ed25519*
+*.ppk
+*.gpg
+*.pgp
+*.kbx
+secring.*
+*.agekey
+age.key
+
+# Application, Cloud, Service Account & OAuth Credentials
+secrets.json
+secrets.yml
+secrets.yaml
+secrets.toml
+secrets.ini
+secrets.xml
+.secrets
+.secrets.*
+credentials
+credentials.json
+credentials.yml
+credentials.yaml
+credentials.toml
+credentials.ini
+credentials.xml
+*.credentials
+client_secret*.json
+service-account*.json
+service_account*.json
+*service-account-key*.json
+gcloud-service-key.json
+*firebase-adminsdk*.json
+master.key
+**/config/credentials/*.key
+auth.json
+.netrc
+_netrc
+.pypirc
+**/.gem/credentials
+**/.docker/config.json
+.aws/
+.azure/
+.gcloud/
+.kube/
+kubeconfig
+*.kubeconfig
+.vault-token
+*vault-pass*
+
+# Infrastructure-as-Code State & Vars (frequently contain plaintext secrets)
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+*.tfvars.json
+!*.tfvars.example
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# Password Manager Databases & Vault Exports
+*.kdb
+*.kdbx
+*.1pux
+*.agilekeychain
+*.opvault
+*.psafe3
+
+# ==========================================
+# Logs, Databases & Data Dumps
+# ==========================================
+logs/
+*.log
+*.log.*
+hs_err_pid*
+replay_pid*
+
+# SQLite (including WAL, SHM & rollback journals)
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.sqlite-journal
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal
+*.sqlite3-journal
+*.db
+*.db-shm
+*.db-wal
+*.db-journal
+
+# Other Local Databases & Dumps
+*.mdb
+*.accdb
+*.ldb
+dump.rdb
+appendonly.aof
+*.dump
+*.bson
+
+# ==========================================
+# Dependencies, Caches & Build Outputs
+# ==========================================
+# Node / JavaScript / TypeScript / Web Frameworks
+node_modules/
+jspm_packages/
+.npm/
+.pnpm-store/
+.eslintcache
+.stylelintcache
+.prettiercache
+*.tsbuildinfo
+**/.yarn/cache
+**/.yarn/unplugged
+**/.yarn/build-state.yml
+**/.yarn/install-state.gz
+.pnp.*
+dist/
+build/
+.output/
+.next/
+.nuxt/
+.svelte-kit/
+.astro/
+.vercel/
+.netlify/
+.wrangler/
+.turbo/
+.parcel-cache/
+.vite/
+.docusaurus/
+storybook-static/
+coverage/
+.nyc_output/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+.venv/
+env/
+ENV/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+.tox/
+.nox/
+.coverage
+.coverage.*
+htmlcov/
+.ipynb_checkpoints/
+.pdm-build/
+.pixi/
+*.egg-info/
+.eggs/
+pip-wheel-metadata/
+
+# Java / JVM / Kotlin (keep Gradle & Maven wrapper JARs tracked)
+*.class
+*.jar
+!**/gradle/wrapper/gradle-wrapper.jar
+!**/.mvn/wrapper/maven-wrapper.jar
+*.war
+*.ear
+*.nar
+target/
+.gradle/
+.kotlin/
+
+# C / C++ / Rust / Go / Native Binaries
+*.o
+*.obj
+*.a
+*.lib
+*.la
+*.lo
+*.so.*
+*.dylib
+*.dll
+*.exe
+*.out
+*.app
+*.pdb
+*.ilk
+*.exp
+*.dSYM/
+go.work
+go.work.sum
+bin/
+
+# ==========================================
+# Archives, Packages & Compressed Files
+# ==========================================
+# Standard & Legacy Archives
+*.7z
+*.zip
+*.zipx
+*.rar
+*.tar
+*.cab
+*.arj
+*.lzh
+*.lha
+*.ace
+*.arc
+*.alz
+*.cpio
+*.shar
+*.dar
+*.par
+*.par2
+*.sit
+*.sitx
+
+# Compressed Streams & Tarballs (*.gz covers *.tar.gz, *.bz2 covers *.tar.bz2, etc.)
+*.gz
+*.tgz
+*.bz2
+*.tbz
+*.tbz2
+*.xz
+*.txz
+*.lz
+*.tlz
+*.lz4
+*.lzma
+*.lzo
+*.zst
+*.tzst
+*.Z
+*.taz
+*.br
+*.sz
+
+# Multi-Part / Split Archives
+*.z[0-9][0-9]
+*.r[0-9][0-9]
+*.7z.[0-9][0-9][0-9]
+*.zip.[0-9][0-9][0-9]
+
+# OS, Mobile & Installer Packages
+*.deb
+*.rpm
+*.pkg
+*.mpkg
+*.msi
+*.msix
+*.msixbundle
+*.appx
+*.appxbundle
+*.apk
+*.aab
+*.ipa
+*.xapk
+*.AppImage
+*.snap
+*.flatpak
+
+# ==========================================
+# Disk Images & Virtual Machines
+# ==========================================
+# Optical & Raw Disk Images
+*.iso
+*.img
+*.dmg
+*.sparseimage
+*.sparsebundle
+*.cdr
+*.toast
+*.udf
+*.nrg
+*.mdf
+*.mds
+*.bin
+*.cue
+*.ccd
+*.wim
+*.swm
+*.esd
+*.raw
+
+# Virtual Machine Disks, Snapshots & Appliances (VMware, VirtualBox, QEMU, Hyper-V, Vagrant)
+*.vdi
+*.vmdk
+*.vhd
+*.vhdx
+*.qcow
+*.qcow2
+*.qed
+*.hdd
+*.pvm
+*.ova
+*.ovf
+*.box
+.vagrant/
+*.vbox
+*.vbox-prev
+*.vmx
+*.vmxf
+*.vmsd
+*.vmsn
+*.vmss
+*.vmtm
+*.vmem
+*.vswp
+*.nvram
+
+# ==========================================
+# Temporary, Swap & Backup Files
+# ==========================================
+tmp/
+temp/
+*.tmp
+*.temp
+*.bak
+*.backup
+*.old
+*.orig
+*.rej
+*.swp
+*.swo
+
+bitch/
