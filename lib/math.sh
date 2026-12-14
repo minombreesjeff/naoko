@@ -244,7 +244,7 @@ naoko_math_is_num() {
         *[!0-9eE.+-]*) return 1 ;;
     esac
     LC_ALL=C awk -v v="${val}" 'BEGIN {
-        if (v ~ /^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]{1,3})?$/) {
+        if (v ~ /^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9][0-9]?[0-9]?)?$/) {
             num = v + 0.0
             if (num == num && num < 1e300 && num > -1e300) { exit 0 }
         }
@@ -490,7 +490,7 @@ naoko_math_stream_stats() {
     LC_ALL=C awk -v max_rows="${NAOKO_MATH_MAX_STREAM_ROWS}" "${_NAOKO_MATH_AWK_KERNEL}"'
     /^[[:space:]]*$/ { next }
     {
-        if ($1 !~ /^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]{1,3})?$/) { exit 2 }
+        if ($1 !~ /^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9][0-9]?[0-9]?)?$/) { exit 2 }
         n++
         if (n > max_rows) { exit 3 }
         x = $1 + 0.0
