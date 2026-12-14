@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.1.0",
+  "schema_version": "1.1.1",
   "user_agent_template": "naoko/1.0 (POSIX-CLI; mailto:{contact_email})",
   "contact_email_env": "NAOKO_CONTACT_EMAIL",
   "default_contact_email": "anonymous@localhost.invalid",
@@ -90,7 +90,7 @@
       "max_pages": 2,
       "per_page": 25,
       "response_extract_path": ".results[]",
-      "allow_custom_ua": true,
+      "allow_custom_ua": false,
       "allow_custom_cookies": false
     },
     {
@@ -117,7 +117,7 @@
       "max_pages": 1,
       "per_page": 1,
       "response_extract_path": ".",
-      "allow_custom_ua": true,
+      "allow_custom_ua": false,
       "allow_custom_cookies": false
     },
     {
@@ -144,7 +144,7 @@
       "max_pages": 5,
       "per_page": 100,
       "response_extract_path": ".results[]",
-      "allow_custom_ua": true,
+      "allow_custom_ua": false,
       "allow_custom_cookies": false
     },
     {
@@ -171,7 +171,7 @@
       "max_pages": 1,
       "per_page": 1,
       "response_extract_path": ".",
-      "allow_custom_ua": true,
+      "allow_custom_ua": false,
       "allow_custom_cookies": false
     },
     {
@@ -198,7 +198,7 @@
       "max_pages": 2,
       "per_page": 20,
       "response_extract_path": ".expanded-result[]",
-      "allow_custom_ua": true,
+      "allow_custom_ua": false,
       "allow_custom_cookies": false
     },
     {
@@ -225,7 +225,7 @@
       "max_pages": 2,
       "per_page": 20,
       "response_extract_path": ".data[]",
-      "allow_custom_ua": true,
+      "allow_custom_ua": false,
       "allow_custom_cookies": false
     },
     {
@@ -252,7 +252,7 @@
       "max_pages": 5,
       "per_page": 100,
       "response_extract_path": ".data[]",
-      "allow_custom_ua": true,
+      "allow_custom_ua": false,
       "allow_custom_cookies": false
     },
     {
@@ -279,7 +279,7 @@
       "max_pages": 3,
       "per_page": 50,
       "response_extract_path": ".message.items[]",
-      "allow_custom_ua": true,
+      "allow_custom_ua": false,
       "allow_custom_cookies": false
     },
     {
@@ -536,15 +536,28 @@
     "enforce_https_secure_attribute": true,
     "read_only_jar_no_writeback": true,
     "forbid_live_browser_profile_dirs": true,
+    "case_insensitive_path_match": true,
     "forbidden_path_substrings": [
-      "/Library/Containers/",
-      "/Library/Application Support/",
-      "/Library/Keychains/",
-      "/.mozilla/",
-      "/.config/google-chrome/",
+      "/.aws/",
+      "/.config/bravesoftware/",
       "/.config/chromium/",
-      "/.config/BraveSoftware/",
-      "/AppData/"
+      "/.config/google-chrome/",
+      "/.config/microsoft-edge/",
+      "/.config/opera/",
+      "/.config/vivaldi/",
+      "/.gnupg/",
+      "/.librewolf/",
+      "/.mozilla/",
+      "/.ssh/",
+      "/.var/app/",
+      "/.waterfox/",
+      "/appdata/",
+      "/library/application support/",
+      "/library/containers/",
+      "/library/cookies/",
+      "/library/keychains/",
+      "/library/safari/",
+      "/snap/firefox/"
     ]
   }
 }
