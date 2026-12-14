@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.0.0",
+  "schema_version": "1.1.0",
   "user_agent_template": "naoko/1.0 (POSIX-CLI; mailto:{contact_email})",
   "contact_email_env": "NAOKO_CONTACT_EMAIL",
   "default_contact_email": "anonymous@localhost.invalid",
@@ -34,8 +34,10 @@
       "api.semanticscholar.org",
       "api.tavily.com",
       "generativelanguage.googleapis.com",
+      "html.duckduckgo.com",
       "openrouter.ai",
-      "pub.orcid.org"
+      "pub.orcid.org",
+      "scholar.google.com"
     ]
   },
   "pipeline_order": {
@@ -58,7 +60,9 @@
       "openai_responses_search",
       "tavily_search",
       "exa_search",
-      "brave_web_search"
+      "brave_web_search",
+      "duckduckgo_html",
+      "google_scholar_profiles"
     ]
   },
   "engines": [
@@ -85,7 +89,9 @@
       "max_retries": 3,
       "max_pages": 2,
       "per_page": 25,
-      "response_extract_path": ".results[]"
+      "response_extract_path": ".results[]",
+      "allow_custom_ua": true,
+      "allow_custom_cookies": false
     },
     {
       "id": "openalex_author_by_id",
@@ -110,7 +116,9 @@
       "max_retries": 3,
       "max_pages": 1,
       "per_page": 1,
-      "response_extract_path": "."
+      "response_extract_path": ".",
+      "allow_custom_ua": true,
+      "allow_custom_cookies": false
     },
     {
       "id": "openalex_works",
@@ -135,7 +143,9 @@
       "max_retries": 3,
       "max_pages": 5,
       "per_page": 100,
-      "response_extract_path": ".results[]"
+      "response_extract_path": ".results[]",
+      "allow_custom_ua": true,
+      "allow_custom_cookies": false
     },
     {
       "id": "orcid_record",
@@ -160,7 +170,9 @@
       "max_retries": 3,
       "max_pages": 1,
       "per_page": 1,
-      "response_extract_path": "."
+      "response_extract_path": ".",
+      "allow_custom_ua": true,
+      "allow_custom_cookies": false
     },
     {
       "id": "orcid_search",
@@ -185,7 +197,9 @@
       "max_retries": 3,
       "max_pages": 2,
       "per_page": 20,
-      "response_extract_path": ".expanded-result[]"
+      "response_extract_path": ".expanded-result[]",
+      "allow_custom_ua": true,
+      "allow_custom_cookies": false
     },
     {
       "id": "semanticscholar_author_search",
@@ -210,7 +224,9 @@
       "max_retries": 2,
       "max_pages": 2,
       "per_page": 20,
-      "response_extract_path": ".data[]"
+      "response_extract_path": ".data[]",
+      "allow_custom_ua": true,
+      "allow_custom_cookies": false
     },
     {
       "id": "semanticscholar_author_papers",
@@ -235,7 +251,9 @@
       "max_retries": 2,
       "max_pages": 5,
       "per_page": 100,
-      "response_extract_path": ".data[]"
+      "response_extract_path": ".data[]",
+      "allow_custom_ua": true,
+      "allow_custom_cookies": false
     },
     {
       "id": "crossref_works",
@@ -260,7 +278,9 @@
       "max_retries": 3,
       "max_pages": 3,
       "per_page": 50,
-      "response_extract_path": ".message.items[]"
+      "response_extract_path": ".message.items[]",
+      "allow_custom_ua": true,
+      "allow_custom_cookies": false
     },
     {
       "id": "openrouter_online",
@@ -285,7 +305,9 @@
       "max_retries": 2,
       "max_pages": 1,
       "per_page": 1,
-      "response_extract_path": ".choices[0].message.content"
+      "response_extract_path": ".choices[0].message.content",
+      "allow_custom_ua": false,
+      "allow_custom_cookies": false
     },
     {
       "id": "perplexity_sonar",
@@ -310,7 +332,9 @@
       "max_retries": 2,
       "max_pages": 1,
       "per_page": 1,
-      "response_extract_path": ".choices[0].message.content"
+      "response_extract_path": ".choices[0].message.content",
+      "allow_custom_ua": false,
+      "allow_custom_cookies": false
     },
     {
       "id": "gemini_grounded",
@@ -335,7 +359,9 @@
       "max_retries": 2,
       "max_pages": 1,
       "per_page": 1,
-      "response_extract_path": ".candidates[0].content.parts[0].text"
+      "response_extract_path": ".candidates[0].content.parts[0].text",
+      "allow_custom_ua": false,
+      "allow_custom_cookies": false
     },
     {
       "id": "openai_responses_search",
@@ -360,7 +386,9 @@
       "max_retries": 2,
       "max_pages": 1,
       "per_page": 1,
-      "response_extract_path": ".output_text"
+      "response_extract_path": ".output_text",
+      "allow_custom_ua": false,
+      "allow_custom_cookies": false
     },
     {
       "id": "tavily_search",
@@ -385,7 +413,9 @@
       "max_retries": 2,
       "max_pages": 1,
       "per_page": 10,
-      "response_extract_path": ".results[]"
+      "response_extract_path": ".results[]",
+      "allow_custom_ua": false,
+      "allow_custom_cookies": false
     },
     {
       "id": "exa_search",
@@ -410,7 +440,9 @@
       "max_retries": 2,
       "max_pages": 1,
       "per_page": 10,
-      "response_extract_path": ".results[]"
+      "response_extract_path": ".results[]",
+      "allow_custom_ua": false,
+      "allow_custom_cookies": false
     },
     {
       "id": "brave_web_search",
@@ -435,7 +467,84 @@
       "max_retries": 2,
       "max_pages": 1,
       "per_page": 10,
-      "response_extract_path": ".web.results[]"
+      "response_extract_path": ".web.results[]",
+      "allow_custom_ua": false,
+      "allow_custom_cookies": false
+    },
+    {
+      "id": "duckduckgo_html",
+      "kind": "web_search",
+      "enabled_by_default": false,
+      "priority": 80,
+      "method": "GET",
+      "host": "html.duckduckgo.com",
+      "url_template": "https://html.duckduckgo.com/html/?q={query_urlencoded}",
+      "accept_header": "text/html",
+      "content_type": "",
+      "auth_mode": "none",
+      "auth_env": "",
+      "auth_header": "",
+      "auth_prefix": "",
+      "model_env": "",
+      "default_model": "",
+      "prompt_template_id": "web_query_cv_v1",
+      "connect_timeout_s": 6,
+      "max_time_s": 20,
+      "max_bytes": 1048576,
+      "max_retries": 2,
+      "max_pages": 1,
+      "per_page": 10,
+      "response_extract_path": "html:ddg_results",
+      "allow_custom_ua": true,
+      "allow_custom_cookies": true
+    },
+    {
+      "id": "google_scholar_profiles",
+      "kind": "web_search",
+      "enabled_by_default": false,
+      "priority": 85,
+      "method": "GET",
+      "host": "scholar.google.com",
+      "url_template": "https://scholar.google.com/citations?view_op=search_authors&mauthors={query_urlencoded}&hl=en",
+      "accept_header": "text/html",
+      "content_type": "",
+      "auth_mode": "none",
+      "auth_env": "",
+      "auth_header": "",
+      "auth_prefix": "",
+      "model_env": "",
+      "default_model": "",
+      "prompt_template_id": "",
+      "connect_timeout_s": 6,
+      "max_time_s": 20,
+      "max_bytes": 1048576,
+      "max_retries": 1,
+      "max_pages": 1,
+      "per_page": 10,
+      "response_extract_path": "html:gscholar_authors",
+      "allow_custom_ua": true,
+      "allow_custom_cookies": true
     }
-  ]
+  ],
+  "session_policy": {
+    "allow_argv_user_agent": true,
+    "max_user_agent_length": 512,
+    "allow_netscape_cookie_file": true,
+    "max_cookie_file_bytes": 262144,
+    "max_cookies_per_host": 64,
+    "require_exact_or_subdomain_match": true,
+    "enforce_https_secure_attribute": true,
+    "read_only_jar_no_writeback": true,
+    "forbid_live_browser_profile_dirs": true,
+    "forbidden_path_substrings": [
+      "/Library/Containers/",
+      "/Library/Application Support/",
+      "/Library/Keychains/",
+      "/.mozilla/",
+      "/.config/google-chrome/",
+      "/.config/chromium/",
+      "/.config/BraveSoftware/",
+      "/AppData/"
+    ]
+  }
 }
