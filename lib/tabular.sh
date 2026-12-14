@@ -104,13 +104,18 @@ function _nt_check_xxe(chunk,    u) {
 '
 
 readonly _NAOKO_TAB_AWK_XLSX='
-FNR == NR {
+FILENAME == ARGV[1] {
     _nt_check_xxe($0)
     s = s " " $0
     if (length(s) > max_bytes) { exit 2 }
     next
 }
-FNR == 1 {
+{
+    _nt_check_xxe($0)
+    sh = sh " " $0
+    if (length(sh) > max_bytes) { exit 2 }
+}
+END {
     n_si = 0; rem = s; s = ""
     while (match(rem, /<si[^>]*>/)) {
         rem = substr(rem, RSTART + RLENGTH)
@@ -127,13 +132,6 @@ FNR == 1 {
         shared[n_si] = _nt_xml_unesc(txt)
         n_si++
     }
-}
-{
-    _nt_check_xxe($0)
-    sh = sh " " $0
-    if (length(sh) > max_bytes) { exit 2 }
-}
-END {
     rows = 0; rem = sh; sh = ""
     while (match(rem, /<row[^>]*>/)) {
         rem = substr(rem, RSTART + RLENGTH)
@@ -445,11 +443,21 @@ function _nt_xml_esc(s,    i, n, c, out) {
     }
     return out
 }
-function _nt_json_q(s,    v) {
-    v = s
-    gsub(/\\/, "\\\\", v); gsub(/"/, "\\\"", v)
-    gsub(/\t/, "\\t", v); gsub(/\r/, "\\r", v); gsub(/\n/, "\\n", v)
-    return "\"" v "\""
+function _nt_json_q(s,    i, n, c, out) {
+    n = length(s); out = ""
+    for (i = 1; i <= n; i++) {
+        c = substr(s, i, 1)
+        if (c == "\\")       { out = out "\\\\" }
+        else if (c == "\"")   { out = out "\\\"" }
+        else if (c == "\t")   { out = out "\\t" }
+        else if (c == "\r")   { out = out "\\r" }
+        else if (c == "\n")   { out = out "\\n" }
+        else if (c == "\b")   { out = out "\\b" }
+        else if (c == "\f")   { out = out "\\f" }
+        else if (c in _nt_ctl) { out = out sprintf("\\u%04x", _nt_ctl[c]) }
+        else                   { out = out c }
+    }
+    return "\"" out "\""
 }
 function _nt_commit_rec() {
     if (cur_cid == "") { return }
@@ -463,7 +471,10 @@ function _nt_commit_rec() {
     R_IQM[rec_n] = cur_iqm; R_IQS[rec_n]  = cur_iqs;  R_IQP[rec_n] = cur_iqp; R_EXZ[rec_n] = cur_exz
     cur_cid = ""
 }
-BEGIN { SQ = sprintf("%c", 39); FS = "\t"; fmt = ENVIRON["_NT_FMT"]; rec_n = 0; cur_cid = "" }
+BEGIN {
+    SQ = sprintf("%c", 39); FS = "\t"; fmt = ENVIRON["_NT_FMT"]; rec_n = 0; cur_cid = ""
+    for (i = 1; i <= 31; i++) { _nt_ctl[sprintf("%c", i)] = i }
+}
 $1 == "=== BEGIN_REPORT" { _nt_commit_rec(); next }
 $1 == "=== END_REPORT"   { _nt_commit_rec(); next }
 $1 == "CANDIDATE" { _nt_commit_rec(); cur_cid = $2; cur_name = $3; cur_orc = $4; cur_aff = $5; next }
