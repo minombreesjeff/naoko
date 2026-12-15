@@ -1,0 +1,520 @@
+#!/usr/bin/env bash
+# naoko - Monolithic Unix CLI for deterministic & search-LLM scientometric/psychometric projection
+# Target baseline: GNU bash 3.2.57(1)-release (macOS/OS X Intel & ARM, BSDs, Debian, Slackware)
+set -euo pipefail
+
+naoko_resolve_script_dir() {
+    local src="${BASH_SOURCE[0]}" dir="" link="" hops=0
+    while [[ -L "${src}" && "${hops}" -lt 16 ]]; do
+        hops=$((hops + 1))
+        dir="$(cd -P -- "$(dirname -- "${src}")" >/dev/null 2>&1 && pwd -P)" || return 1
+        link="$(readlink "${src}")" || return 1
+        case "${link}" in /*) src="${link}" ;; *) src="${dir}/${link}" ;; esac
+    done
+    cd -P -- "$(dirname -- "${src}")" >/dev/null 2>&1 && pwd -P
+}
+
+SCRIPT_DIR="$(naoko_resolve_script_dir)"
+readonly SCRIPT_DIR
+
+source "${SCRIPT_DIR}/lib/core.sh"
+source "${SCRIPT_DIR}/lib/math.sh"
+source "${SCRIPT_DIR}/lib/json.sh"
+source "${SCRIPT_DIR}/lib/session.sh"
+source "${SCRIPT_DIR}/lib/http.sh"
+source "${SCRIPT_DIR}/lib/tabular.sh"
+source "${SCRIPT_DIR}/lib/models.sh"
+
+readonly NAOKO_CONFIG_ENGINES="${SCRIPT_DIR}/config/engines.json"
+readonly NAOKO_CONFIG_PROMPTS="${SCRIPT_DIR}/config/prompts.json"
+readonly NAOKO_CONFIG_FIELDS="${SCRIPT_DIR}/config/fields.tsv"
+
+_NAOKO_RUNTIME_TMPDIR=""
+naoko_cleanup_trap() {
+    if [[ -n "${_NAOKO_RUNTIME_TMPDIR:-}" ]]; then
+        naoko_core_cleanup_dir "${_NAOKO_RUNTIME_TMPDIR}" || true
+        _NAOKO_RUNTIME_TMPDIR=""
+    fi
+}
+trap 'naoko_cleanup_trap' EXIT INT TERM
+
+naoko_usage() {
+    cat << 'EOF_USAGE'
+Usage: naoko [OPTIONS] [FIRST_NAME LAST_NAME]
+
+Deterministic & LLM-assisted academic trajectory, field-Gaussian, and synthetic psychometric CLI.
+
+Target & Disambiguation Options:
+  -n, --name STR               Subject researcher full name (or pass positionally)
+      --orcid ID               Deterministic targeted lookup by ORCID (ISO 7064 verified)
+      --openalex ID            Deterministic targeted lookup by OpenAlex Author ID (A...)
+  -a, --affiliation STR        Institution filter / disambiguation hint
+  -f, --field CODE             Disciplinary code from config/fields.tsv (default: auto)
+      --country ISO2           2-letter country filter / hint
+
+Offline Input, Snapshot & Credential Overrides:
+      --from-file PATH         Evaluate local works (.csv|.tsv|.xlsx|.ods|.xml|.bib|.ris)
+      --save-snapshot PATH     Atomically save resolved batch snapshot for offline replay
+      --from-snapshot PATH     Deterministically replay a saved snapshot (zero network I/O)
+      --degree ENUM            Override highest_degree (PhD|MD_PhD|Professional_Doctorate|MSc|BSc)
+      --prof-doc ENUM          Override professional_doctorate (MD|DVM|JD|PharmD|DDS|none)
+      --honors ENUM            Override degree_honors (summa_cum_laude|cum_laude|first_class_honors|standard)
+      --phd-year YYYY          Override doctoral graduation year
+      --board STR              Override specialist board certification code
+      --grants INT             Override Principal Investigator grant count
+
+Projection & Engine Controls:
+  -y, --years INT              Projection horizon in years [1..40] (default: 10)
+  -k, --max-candidates INT     Maximum parallel homonym profiles [1..32] (default: 5)
+      --mc-runs INT            Seeded Monte Carlo runs per profile [100..25000] (default: 3000)
+      --seed UINT              Explicit deterministic integer seed override
+      --engine ID              Force specific enrichment engine ID
+      --no-llm                 Pure deterministic bibliometric mode (skip LLM/web enrichment)
+
+Browser Session Import (asuka OC4/S4 compliant):
+      --user-agent STR         Custom User-Agent for browser-capable web search engines
+      --cookie-file PATH       Exported Netscape cookies.txt (host-pinned per engine)
+      --session-dir DIR        Staged 0600 per-host session vault directory
+      --enable-browser-engines Enable keyless HTML search fallbacks (DuckDuckGo/Scholar)
+      --cookie-help            Print safe cookie/UA export & vault setup guide
+
+Output & Diagnostics:
+      --format FMT             Output format: text|json|csv|tsv|xml (default: text)
+      --json                   Alias for --format json
+  -q, --quiet                  Suppress informational stderr progress logs
+  -v, --verbose                Enable debug diagnostics on stderr
+  -h, --help                   Show this help text and exit 0
+      --version                Show version and exit 0
+EOF_USAGE
+}
+
+naoko_allowed_fields_csv() {
+    LC_ALL=C awk -F '\t' '!/^[[:space:]]*(#|$)/ && NF == 17 {
+        out = (out == "") ? $1 : (out "," $1)
+    } END { printf "%s\n", out }' "${NAOKO_CONFIG_FIELDS}"
+}
+
+naoko_compute_seed_hex() {
+    local ident="$1" user_seed="$2"
+    if [[ -n "${user_seed}" ]]; then
+        printf '%s:%s' "${ident}" "${user_seed}" | naoko_core_sha256
+    else
+        printf '%s' "${ident}" | naoko_core_sha256
+    fi
+}
+
+naoko_discover_stubs() {
+    local work_dir="$1" name_q="$2" orcid_q="$3" oa_q="$4" aff_q="$5" cc_q="$6" max_k="$7" browser_on="$8" u_ua="$9" u_ck="${10}" v_dir="${11}"
+    local resp="${work_dir}/disc.json" raw_stubs="" gs_snips=""
+    if [[ -n "${oa_q}" ]]; then
+        if naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "openalex_author_by_id" "${resp}" "" "${oa_q}" "" "" 1 "" "${u_ua}" "${u_ck}" "${v_dir}"; then
+            raw_stubs="$(naoko_core_openalex_authors_to_stubs "${resp}" || true)"
+        fi
+    elif [[ -n "${orcid_q}" ]]; then
+        if naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "openalex_author_by_id" "${resp}" "" "https://orcid.org/${orcid_q}" "" "" 1 "" "${u_ua}" "${u_ck}" "${v_dir}"; then
+            raw_stubs="$(naoko_core_openalex_authors_to_stubs "${resp}" || true)"
+        fi
+    fi
+    if [[ -z "${raw_stubs}" && -n "${name_q}" ]]; then
+        if naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "openalex_authors" "${resp}" "${name_q}" "" "" "" 1 "" "${u_ua}" "${u_ck}" "${v_dir}"; then
+            raw_stubs="$(naoko_core_openalex_authors_to_stubs "${resp}" || true)"
+        fi
+    fi
+    if [[ -z "${raw_stubs}" && -n "${name_q}" ]]; then
+        if naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "semanticscholar_author_search" "${resp}" "${name_q}" "" "" "" 1 "" "${u_ua}" "${u_ck}" "${v_dir}" 2>/dev/null; then
+            raw_stubs="$(naoko_core_s2_authors_to_stubs "${resp}" || true)"
+        fi
+    fi
+    if [[ -z "${raw_stubs}" && "${browser_on}" == "1" && -n "${name_q}" ]]; then
+        if naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "google_scholar_profiles" "${resp}" "${name_q}" "" "" "" 1 "" "${u_ua}" "${u_ck}" "${v_dir}" 2>/dev/null; then
+            gs_snips="$(naoko_http_parse_html_snippets "html:gscholar_authors" "${resp}" 2>/dev/null || true)"
+            [[ -n "${gs_snips}" ]] && raw_stubs="$(_NK_NM="${name_q}" LC_ALL=C awk -F '\t' 'NF>=3{printf "GS:%s\t%s\tunknown\t%s\tunknown\t0\t0\t0\t0\tgeneral\n", ($2!=""?$2:NR), ENVIRON["_NK_NM"], $3}' <<EOF_GS
+${gs_snips}
+EOF_GS
+)"
+        fi
+    fi
+    [[ -n "${raw_stubs}" ]] || return 1
+    _NK_AFF="${aff_q}" _NK_CC="${cc_q}" LC_ALL=C awk -F '\t' -v lim="${max_k}" '
+    BEGIN { af = tolower(ENVIRON["_NK_AFF"]); cc = toupper(ENVIRON["_NK_CC"]); kept = 0 }
+    {
+        if (af != "" && index(tolower($4), af) == 0) { next }
+        if (cc != "" && toupper($5) != cc && $5 != "unknown") { next }
+        kept++; print $0
+        if (kept >= (lim + 0)) { exit 0 }
+    }' <<EOF_ST
+${raw_stubs}
+EOF_ST
+}
+
+naoko_fetch_works_for_author() {
+    local work_dir="$1" author_id="$2" out_works="$3" u_ua="$4" u_ck="$5" v_dir="$6"
+    : > "${out_works}"
+    local page=1 max_p=3 resp="" chunk="" cnt=0
+    case "${author_id}" in
+        GS:*)
+            return 0
+            ;;
+        S2:*)
+            local s2_id="${author_id#S2:}"
+            resp="${work_dir}/s2_works_${s2_id}.json"
+            if naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "semanticscholar_author_papers" "${resp}" "" "" "${s2_id}" "" 1 "" "${u_ua}" "${u_ck}" "${v_dir}" 2>/dev/null; then
+                naoko_core_s2_papers_to_tsv "${resp}" "${author_id}" > "${out_works}" || true
+            fi
+            ;;
+        *)
+            while [[ "${page}" -le "${max_p}" ]]; do
+                resp="${work_dir}/oa_works_${author_id}_p${page}.json"
+                if ! naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "openalex_works" "${resp}" "" "" "${author_id}" "" "${page}" "" "${u_ua}" "${u_ck}" "${v_dir}" 2>/dev/null; then
+                    break
+                fi
+                chunk="$(naoko_core_openalex_works_to_tsv "${resp}" "${author_id}" || true)"
+                [[ -n "${chunk}" ]] || break
+                printf '%s\n' "${chunk}" >> "${out_works}"
+                cnt="$(printf '%s\n' "${chunk}" | wc -l | tr -d '[:space:]')"
+                [[ "${cnt}" -ge 100 ]] || break
+                page=$((page + 1))
+            done
+            ;;
+    esac
+    return 0
+}
+
+naoko_collect_web_snippets() {
+    local work_dir="$1" subj_name="$2" orc_h="$3" aff_h="$4" fld_h="$5" browser_on="$6" u_ua="$7" u_ck="$8" v_dir="$9"
+    naoko_core_interpolate_prompt "${NAOKO_CONFIG_PROMPTS}" "web_query_cv_v1" "${work_dir}" \
+        "${subj_name}" "5" "${orc_h}" "${aff_h}" "${fld_h}" "default_general" "" "" >/dev/null || return 1
+    local q_str="" req_f="${work_dir}/wsearch_req.json" resp_f="${work_dir}/wsearch_resp.out" snips=""
+    q_str="$(cat "${work_dir}/prompt_usr.txt")"
+    if naoko_json_build_llm_payload "tavily_search" "" "" "${q_str}" "0.0" "8" > "${req_f}" 2>/dev/null; then
+        if naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "tavily_search" "${resp_f}" "${q_str}" "" "" "" 1 "${req_f}" "${u_ua}" "${u_ck}" "${v_dir}" 2>/dev/null; then
+            snips="$(naoko_json_query_table ".results" "title,url,content" "${resp_f}" 2>/dev/null || true)"
+            [[ -n "${snips}" ]] && { printf '%s\n' "${snips}"; return 0; }
+        fi
+    fi
+    if naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "brave_web_search" "${resp_f}" "${q_str}" "" "" "" 1 "" "${u_ua}" "${u_ck}" "${v_dir}" 2>/dev/null; then
+        snips="$(naoko_json_query_table ".web.results" "title,url,description" "${resp_f}" 2>/dev/null || true)"
+        [[ -n "${snips}" ]] && { printf '%s\n' "${snips}"; return 0; }
+    fi
+    if [[ "${browser_on}" == "1" ]]; then
+        if naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "duckduckgo_html" "${resp_f}" "${q_str}" "" "" "" 1 "" "${u_ua}" "${u_ck}" "${v_dir}" 2>/dev/null; then
+            snips="$(naoko_http_parse_html_snippets "html:ddg_results" "${resp_f}" 2>/dev/null || true)"
+            [[ -n "${snips}" ]] && { printf '%s\n' "${snips}"; return 0; }
+        fi
+    fi
+    return 1
+}
+
+naoko_try_llm_enrichment() {
+    local work_dir="$1" forced_eng="$2" subj_name="$3" max_k="$4" orc_h="$5" aff_h="$6" fld_h="$7" stubs_tsv="$8" browser_on="$9" u_ua="${10}" u_ck="${11}" v_dir="${12}"
+    local allowed_flds="" snips="" tmpl_id="cv_disambiguate_v1" p_meta="" temp="0.0" max_toks="1536" sys_txt="" usr_txt=""
+    allowed_flds="$(naoko_allowed_fields_csv)"
+    snips="$(naoko_collect_web_snippets "${work_dir}" "${subj_name}" "${orc_h}" "${aff_h}" "${fld_h}" "${browser_on}" "${u_ua}" "${u_ck}" "${v_dir}" || true)"
+    [[ -n "${snips}" ]] && tmpl_id="snippet_to_profile_v1"
+
+    p_meta="$(naoko_core_interpolate_prompt "${NAOKO_CONFIG_PROMPTS}" "${tmpl_id}" "${work_dir}" \
+        "${subj_name}" "${max_k}" "${orc_h}" "${aff_h}" "${fld_h}" "${allowed_flds}" "${stubs_tsv}" "${snips}")" || return 1
+    temp="$(printf '%s\n' "${p_meta}" | cut -f1)"
+    max_toks="$(printf '%s\n' "${p_meta}" | cut -f2)"
+    sys_txt="$(cat "${work_dir}/prompt_sys.txt")"
+    usr_txt="$(cat "${work_dir}/prompt_usr.txt")"
+
+    local engines_list="openrouter_online perplexity_sonar gemini_grounded openai_responses_search"
+    [[ -n "${forced_eng}" ]] && engines_list="${forced_eng}"
+    local eng="" erow="" menv="" dmod="" mod_name="" x_path="" post_f="${work_dir}/llm_req.json" resp_f="${work_dir}/llm_resp.json" rc=0 llm_txt=""
+    for eng in ${engines_list}; do
+        erow="$(naoko_http_load_engine_row "${NAOKO_CONFIG_ENGINES}" "${eng}" 2>/dev/null || true)"
+        [[ -n "${erow}" ]] || continue
+        menv="$(printf '%s\n' "${erow}" | cut -f14)"; dmod="$(printf '%s\n' "${erow}" | cut -f15)"
+        x_path="$(printf '%s\n' "${erow}" | cut -f23)"; mod_name="${dmod}"
+        if naoko_http_is_env_ident "${menv}" && [[ -n "${!menv:-}" ]]; then mod_name="${!menv}"; fi
+        naoko_json_build_llm_payload "${eng}" "${mod_name}" "${sys_txt}" "${usr_txt}" "${temp}" "${max_toks}" > "${post_f}" || continue
+        rc=0
+        naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "${eng}" "${resp_f}" "${subj_name}" "" "" "" 1 "${post_f}" "${u_ua}" "${u_ck}" "${v_dir}" || rc=$?
+        [[ "${rc}" -eq "${NAOKO_HTTP_SKIP_NO_AUTH}" || "${rc}" -ne 0 ]] && continue
+        llm_txt="$(naoko_json_get "${x_path}" "${resp_f}" 2>/dev/null || true)"
+        if [[ -n "${llm_txt}" ]]; then
+            naoko_json_parse_enrichment_tsv "${llm_txt}" 2>/dev/null && return 0
+        fi
+    done
+    return 1
+}
+
+naoko_merge_candidate_meta() {
+    local stub_row="$1" eline="$2" fld_opt="$3" deg_opt="$4" pdoc_opt="$5" hon_opt="$6" py_opt="$7" brd_opt="$8" gr_opt="$9"
+    local aid="" nm="" orc="" aff="" cc="" f_asjc="" top=""
+    aid="$(printf '%s\n' "${stub_row}" | cut -f1)"; nm="$(printf '%s\n' "${stub_row}" | cut -f2)"
+    orc="$(printf '%s\n' "${stub_row}" | cut -f3)"; aff="$(printf '%s\n' "${stub_row}" | cut -f4)"
+    cc="$(printf '%s\n' "${stub_row}" | cut -f5)";  f_asjc="$(printf '%s\n' "${stub_row}" | cut -f9)"
+    top="$(printf '%s\n' "${stub_row}" | cut -f10)"
+    local fhint="${fld_opt}" deg="${deg_opt:-unknown}" pdoc="${pdoc_opt:-unknown}" hon="${hon_opt:-unknown}"
+    local py="${py_opt:--1}" brd="${brd_opt:-none}" rnk="unknown" gr="${gr_opt:-0}" conf="0.85" sec="unknown"
+    if [[ -n "${eline}" ]]; then
+        [[ "${orc}" == "unknown" ]] && orc="$(printf '%s\n' "${eline}" | cut -f3)"
+        [[ "${aff}" == "unknown" ]] && aff="$(printf '%s\n' "${eline}" | cut -f4)"
+        [[ "${fhint}" == "auto" ]]  && fhint="$(printf '%s\n' "${eline}" | cut -f6)"
+        sec="$(printf '%s\n' "${eline}" | cut -f7)"
+        [[ -z "${deg_opt}" ]]  && deg="$(printf '%s\n' "${eline}" | cut -f8)"
+        [[ -z "${pdoc_opt}" ]] && pdoc="$(printf '%s\n' "${eline}" | cut -f9)"
+        [[ -z "${hon_opt}" ]]  && hon="$(printf '%s\n' "${eline}" | cut -f10)"
+        [[ -z "${py_opt}" ]]   && py="$(printf '%s\n' "${eline}" | cut -f11)"
+        [[ -z "${brd_opt}" ]]  && brd="$(printf '%s\n' "${eline}" | cut -f12)"
+        rnk="$(printf '%s\n' "${eline}" | cut -f13)"
+        [[ -z "${gr_opt}" ]]   && gr="$(printf '%s\n' "${eline}" | cut -f14)"
+        conf="$(printf '%s\n' "${eline}" | cut -f15)"
+    fi
+    [[ "${fhint}" == "auto" && "${f_asjc}" != "0" ]] && fhint="${f_asjc}"
+    [[ "${fhint}" == "auto" && -n "${top}" ]] && fhint="${top}"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        "${aid}" "${nm}" "${orc}" "${aff}" "${cc}" "${fhint}" "${sec}" \
+        "${deg}" "${pdoc}" "${hon}" "${py}" "${brd}" "${rnk}" "${gr}" "${conf}"
+}
+
+naoko_assemble_live_batch() {
+    local work_dir="$1" stubs_tsv="$2" enr_tsv="$3" fld_opt="$4" deg_opt="$5" pdoc_opt="$6" hon_opt="$7"
+    local py_opt="$8" brd_opt="$9" gr_opt="${10}" cur_yr="${11}" user_seed="${12}" max_k="${13}" u_ua="${14}" u_ck="${15}" v_dir="${16}"
+    local manifest="${work_dir}/batch_manifest.tsv" idx=0 total_emitted=0 line=""
+    : > "${manifest}"
+    while IFS= read -r line || [[ -n "${line}" ]]; do
+        [[ -n "${line}" ]] || continue
+        idx=$((idx + 1))
+        local aid="" eline="" base15="" raw_w="${work_dir}/raw_works_${idx}.tsv" split_list="" sp_f="" sub_i=0 n_sp=0
+        aid="$(printf '%s\n' "${line}" | cut -f1)"
+        naoko_fetch_works_for_author "${work_dir}" "${aid}" "${raw_w}" "${u_ua}" "${u_ck}" "${v_dir}"
+        if [[ -n "${enr_tsv}" ]]; then
+            eline="$(_NK_ID="${aid}" _NK_IDX="${idx}" LC_ALL=C awk -F '\t' '
+                $1 == ENVIRON["_NK_ID"] { print; found=1; exit 0 }
+                NR == (ENVIRON["_NK_IDX"] + 0) { fallback=$0 }
+                END { if (!found && fallback != "") print fallback }' <<EOF_E
+${enr_tsv}
+EOF_E
+)"
+        fi
+        base15="$(naoko_merge_candidate_meta "${line}" "${eline}" "${fld_opt}" "${deg_opt}" "${pdoc_opt}" "${hon_opt}" "${py_opt}" "${brd_opt}" "${gr_opt}")"
+        split_list="$(naoko_model_split_chimera "${raw_w}" "${work_dir}" "cand_${idx}_p")" || return 1
+        n_sp="$(printf '%s\n' "${split_list}" | wc -l | tr -d '[:space:]')"
+        while IFS= read -r sp_f || [[ -n "${sp_f}" ]]; do
+            [[ -n "${sp_f}" ]] || continue
+            total_emitted=$((total_emitted + 1))
+            [[ "${total_emitted}" -le "${max_k}" ]] || break 2
+            sub_i=$((sub_i + 1))
+            local row15="${base15}" cid="${aid}" shex=""
+            if [[ "${n_sp}" -gt 1 ]]; then
+                cid="${aid}#p${sub_i}"
+                row15="$(printf '%s\t%s [homonym-split #%d]\t%s\tauto\t%s\n' "${cid}" "$(printf '%s\n' "${base15}" | cut -f2)" "${sub_i}" "$(printf '%s\n' "${base15}" | cut -f3-5)" "$(printf '%s\n' "${base15}" | cut -f7-15)")"
+            fi
+            shex="$(naoko_compute_seed_hex "${cid}" "${user_seed}")"
+            printf '%s\t%s\t%s\t%s\n' "${sp_f}" "${row15}" "${cur_yr}" "${shex}" >> "${manifest}"
+        done <<EOF_SP
+${split_list}
+EOF_SP
+    done <<EOF_SL
+${stubs_tsv}
+EOF_SL
+    printf '%s\n' "${manifest}"
+}
+
+naoko_save_snapshot_bundle() {
+    local manifest_tsv="$1" dest_path="$2"
+    {
+        printf '# NAOKO_SNAPSHOT_V1\n'
+        local idx=0 line="" wpath="" mrow="" wline=""
+        while IFS= read -r line || [[ -n "${line}" ]]; do
+            [[ -n "${line}" ]] || continue
+            idx=$((idx + 1))
+            wpath="${line%%$'\t'*}"; mrow="${line#*$'\t'}"
+            printf '@CANDIDATE\t%d\t%s\n' "${idx}" "${mrow}"
+            if [[ -f "${wpath}" ]]; then
+                while IFS= read -r wline || [[ -n "${wline}" ]]; do
+                    [[ -n "${wline}" ]] && printf '@WORK\t%d\t%s\n' "${idx}" "${wline}"
+                done < "${wpath}"
+            fi
+        done < "${manifest_tsv}"
+    } | naoko_core_atomic_write "${dest_path}" 0600
+}
+
+naoko_load_snapshot_bundle() {
+    local snap_path="$1" work_dir="$2" user_seed="$3"
+    naoko_tab_check_file_bounds "${snap_path}" || return 1
+    local hdr=""
+    hdr="$(LC_ALL=C head -n 1 "${snap_path}" || true)"
+    [[ "${hdr}" == "# NAOKO_SNAPSHOT_V1" ]] || {
+        naoko_core_log_err "Invalid snapshot header in ${snap_path}"
+        return 1
+    }
+    local manifest="${work_dir}/snap_manifest.tsv"
+    LC_ALL=C tr -d '\000' < "${snap_path}" | LC_ALL=C awk -F '\t' -v wdir="${work_dir}" '
+    $1 == "@CANDIDATE" && NF >= 19 {
+        idx = $2 + 0; wf = wdir "/snap_w_" idx ".tsv"
+        printf "" > wf; close(wf)
+        mrow = $3
+        for (i = 4; i <= 19; i++) { mrow = mrow "\t" $i }
+        C_META[idx] = mrow; C_WF[idx] = wf
+        if (idx > max_i) { max_i = idx }
+    }
+    $1 == "@WORK" && NF >= 11 {
+        idx = $2 + 0; wf = wdir "/snap_w_" idx ".tsv"
+        wrow = $3
+        for (i = 4; i <= 11; i++) { wrow = wrow "\t" $i }
+        print wrow >> wf; close(wf)
+    }
+    END {
+        for (i = 1; i <= max_i; i++) {
+            if (i in C_META) { print C_WF[i] "\t" C_META[i] }
+        }
+    }' > "${manifest}"
+    if [[ -n "${user_seed}" ]]; then
+        local patched="${work_dir}/snap_manifest_seeded.tsv" line="" wp="" mr="" cid="" sh=""
+        : > "${patched}"
+        while IFS= read -r line || [[ -n "${line}" ]]; do
+            [[ -n "${line}" ]] || continue
+            wp="${line%%$'\t'*}"; mr="${line#*$'\t'}"
+            cid="$(printf '%s\n' "${mr}" | cut -f1)"
+            sh="$(naoko_compute_seed_hex "${cid}" "${user_seed}")"
+            printf '%s\t%s\t%s\n' "${wp}" "$(printf '%s\n' "${mr}" | cut -f1-16)" "${sh}" >> "${patched}"
+        done < "${manifest}"
+        manifest="${patched}"
+    fi
+    printf '%s\n' "${manifest}"
+}
+
+naoko_build_file_batch() {
+    local work_dir="$1" fpath="$2" name_q="$3" orcid_q="$4" aff_q="$5" cc_q="$6" fld_q="$7"
+    local deg_q="$8" pdoc_q="$9" hon_q="${10}" py_q="${11}" brd_q="${12}" gr_q="${13}" cur_yr="${14}" user_seed="${15}" max_k="${16}"
+    local disp_name="${name_q:-Local Subject}" surname=""
+    surname="$(printf '%s' "${disp_name}" | awk '{print $NF}')"
+    local ingested="${work_dir}/file_works.tsv" manifest="${work_dir}/file_manifest.tsv"
+    naoko_tab_ingest_works "${fpath}" "${surname}" "${work_dir}" > "${ingested}" || return 1
+    : > "${manifest}"
+    local split_list="" sp_f="" sub_i=0 n_sp=0
+    split_list="$(naoko_model_split_chimera "${ingested}" "${work_dir}" "local_p")" || return 1
+    n_sp="$(printf '%s\n' "${split_list}" | wc -l | tr -d '[:space:]')"
+    while IFS= read -r sp_f || [[ -n "${sp_f}" ]]; do
+        [[ -n "${sp_f}" ]] || continue
+        sub_i=$((sub_i + 1))
+        [[ "${sub_i}" -le "${max_k}" ]] || break
+        local cid="local_${sub_i}" cname="${disp_name}" shex=""
+        [[ "${n_sp}" -gt 1 ]] && cname="${disp_name} [homonym-split #${sub_i}]"
+        shex="$(naoko_compute_seed_hex "${cid}:${cname}" "${user_seed}")"
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\tunknown\t%s\t%s\t%s\t%s\t%s\tunknown\t%s\t1.00\t%s\t%s\n' \
+            "${sp_f}" "${cid}" "${cname}" "${orcid_q:-unknown}" "${aff_q:-Local File}" "${cc_q:-unknown}" \
+            "${fld_q:-auto}" "${deg_q:-unknown}" "${pdoc_q:-unknown}" "${hon_q:-unknown}" \
+            "${py_q:--1}" "${brd_q:-none}" "${gr_q:-0}" "${cur_yr}" "${shex}" >> "${manifest}"
+    done <<EOF_FSP
+${split_list}
+EOF_FSP
+    printf '%s\n' "${manifest}"
+}
+
+naoko_emit_final_output() {
+    local fmt="$1" reports_file="$2"
+    local color_on=0
+    if [[ -z "${NO_COLOR:-}" && "${TERM:-dumb}" != "dumb" && -t 1 ]]; then color_on=1; fi
+    case "${fmt}" in
+        text) naoko_core_render_text_reports "${color_on}" < "${reports_file}" ;;
+        json|csv|tsv|xml) naoko_tab_export_reports "${fmt}" < "${reports_file}" ;;
+        *) return 1 ;;
+    esac
+}
+
+naoko_run_pipeline() {
+    local work_dir="$1" from_snap="$2" from_file="$3" save_snap="$4" no_llm="$5" forced_eng="$6"
+    local name_q="$7" orcid_q="$8" oa_q="$9" aff_q="${10}" cc_q="${11}" fld_q="${12}"
+    local deg_q="${13}" pdoc_q="${14}" hon_q="${15}" py_q="${16}" brd_q="${17}" gr_q="${18}"
+    local years_t="${19}" max_k="${20}" mc_runs="${21}" user_seed="${22}" fmt="${23}"
+    local quiet="${24}" browser_on="${25}" u_ua="${26}" u_ck="${27}" v_dir="${28}"
+
+    local cur_yr="" manifest="" stubs_tsv="" enr_tsv="" reports_f="${work_dir}/reports.tsv"
+    cur_yr="$(naoko_core_current_year)"
+
+    if [[ -n "${from_snap}" ]]; then
+        [[ "${quiet}" == "1" ]] || naoko_core_log_info "Loading deterministic snapshot ${from_snap}..."
+        manifest="$(naoko_load_snapshot_bundle "${from_snap}" "${work_dir}" "${user_seed}")" || return "${NAOKO_EXIT_RUNTIME}"
+    elif [[ -n "${from_file}" ]]; then
+        [[ "${quiet}" == "1" ]] || naoko_core_log_info "Ingesting local works from ${from_file}..."
+        manifest="$(naoko_build_file_batch "${work_dir}" "${from_file}" "${name_q}" "${orcid_q}" "${aff_q}" \
+            "${cc_q}" "${fld_q}" "${deg_q}" "${pdoc_q}" "${hon_q}" "${py_q}" "${brd_q}" "${gr_q}" "${cur_yr}" "${user_seed}" "${max_k}")" || return "${NAOKO_EXIT_RUNTIME}"
+    else
+        [[ "${quiet}" == "1" ]] || naoko_core_log_info "Querying bibliometric engines (max_candidates=${max_k})..."
+        stubs_tsv="$(naoko_discover_stubs "${work_dir}" "${name_q}" "${orcid_q}" "${oa_q}" "${aff_q}" "${cc_q}" "${max_k}" "${browser_on}" "${u_ua}" "${u_ck}" "${v_dir}" || true)"
+        if [[ -z "${stubs_tsv}" ]]; then
+            naoko_core_log_err "No matching author profiles discovered."
+            return "${NAOKO_EXIT_RUNTIME}"
+        fi
+        if [[ "${no_llm}" != "1" ]]; then
+            local q_label="${name_q:-${orcid_q:-${oa_q}}}"
+            enr_tsv="$(naoko_try_llm_enrichment "${work_dir}" "${forced_eng}" "${q_label}" "${max_k}" "${orcid_q}" "${aff_q}" "${fld_q}" "${stubs_tsv}" "${browser_on}" "${u_ua}" "${u_ck}" "${v_dir}" || true)"
+        fi
+        manifest="$(naoko_assemble_live_batch "${work_dir}" "${stubs_tsv}" "${enr_tsv}" "${fld_q}" "${deg_q}" "${pdoc_q}" \
+            "${hon_q}" "${py_q}" "${brd_q}" "${gr_q}" "${cur_yr}" "${user_seed}" "${max_k}" "${u_ua}" "${u_ck}" "${v_dir}")" || return "${NAOKO_EXIT_RUNTIME}"
+    fi
+
+    if [[ -n "${save_snap}" ]]; then
+        naoko_save_snapshot_bundle "${manifest}" "${save_snap}" || return "${NAOKO_EXIT_RUNTIME}"
+        [[ "${quiet}" == "1" ]] || naoko_core_log_info "Saved deterministic snapshot to ${save_snap}"
+    fi
+
+    naoko_model_evaluate_batch "${NAOKO_CONFIG_FIELDS}" "${manifest}" "${years_t}" "${mc_runs}" > "${reports_f}" || return "${NAOKO_EXIT_RUNTIME}"
+    naoko_emit_final_output "${fmt}" "${reports_f}" || return "${NAOKO_EXIT_RUNTIME}"
+    return "${NAOKO_EXIT_OK}"
+}
+
+naoko_main() {
+    local name_q="" orcid_q="" oa_q="" aff_q="" cc_q="" fld_q="auto" fmt="text" quiet="0" pos_name=""
+    local from_file="" save_snap="" from_snap="" deg_q="" pdoc_q="" hon_q="" py_q="" brd_q="" gr_q=""
+    local years_t="10" max_k="5" mc_runs="3000" user_seed="" forced_eng="" no_llm="0" browser_on="0"
+    local u_ua="" u_ck="" v_dir="${XDG_CONFIG_HOME:-${HOME:-}/.config}/naoko/sessions"
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -h|--help)        naoko_usage; return "${NAOKO_EXIT_OK}" ;;
+            --version)        printf 'naoko %s\n' "${NAOKO_VERSION}"; return "${NAOKO_EXIT_OK}" ;;
+            --cookie-help)    naoko_session_print_export_guide; return "${NAOKO_EXIT_OK}" ;;
+            -n|--name)        [[ $# -ge 2 ]] || return "${NAOKO_EXIT_USAGE}"; name_q="$2"; shift 2 ;;
+            --orcid)          [[ $# -ge 2 ]] || return "${NAOKO_EXIT_USAGE}"; orcid_q="$(naoko_core_validate_orcid "$2")" || return "${NAOKO_EXIT_USAGE}"; shift 2 ;;
+            --openalex)       [[ $# -ge 2 ]] || return "${NAOKO_EXIT_USAGE}"; oa_q="$(naoko_core_validate_openalex_id "$2")" || return "${NAOKO_EXIT_USAGE}"; shift 2 ;;
+            -a|--affiliation) [[ $# -ge 2 ]] || return "${NAOKO_EXIT_USAGE}"; aff_q="$2"; shift 2 ;;
+            -f|--field)       [[ $# -ge 2 ]] || return "${NAOKO_EXIT_USAGE}"; fld_q="$2"; shift 2 ;;
+            --country)        [[ $# -ge 2 ]] || return "${NAOKO_EXIT_USAGE}"; cc_q="$2"; shift 2 ;;
+            --from-file)      [[ $# -ge 2 ]] || return "${NAOKO_EXIT_USAGE}"; from_file="$2"; shift 2 ;;
+            --save-snapshot)  [[ $# -ge 2 ]] || return "${NAOKO_EXIT_USAGE}"; save_snap="$2"; shift 2 ;;
+            --from-snapshot)  [[ $# -ge 2 ]] || return "${NAOKO_EXIT_USAGE}"; from_snap="$2"; shift 2 ;;
+            --degree)         [[ $# -ge 2 ]] || return "${NAOKO_EXIT_USAGE}"; deg_q="$2"; shift 2 ;;
+            --prof-doc)       [[ $# -ge 2 ]] || return "${NAOKO_EXIT_USAGE}"; pdoc_q="$2"; shift 2 ;;
+            --honors)         [[ $# -ge 2 ]] || return "${NAOKO_EXIT_USAGE}"; hon_q="$2"; shift 2 ;;
+            --phd-year)       [[ $# -ge 2 ]] && naoko_core_validate_uint_range "$2" 1940 2100 || return "${NAOKO_EXIT_USAGE}"; py_q="$2"; shift 2 ;;
+            --board)          [[ $# -ge 2 ]] || return "${NAOKO_EXIT_USAGE}"; brd_q="$2"; shift 2 ;;
+            --grants)         [[ $# -ge 2 ]] && naoko_core_validate_uint_range "$2" 0 500 || return "${NAOKO_EXIT_USAGE}"; gr_q="$2"; shift 2 ;;
+            -y|--years)       [[ $# -ge 2 ]] && naoko_core_validate_uint_range "$2" 1 40 || return "${NAOKO_EXIT_USAGE}"; years_t="$2"; shift 2 ;;
+            -k|--max-candidates) [[ $# -ge 2 ]] && naoko_core_validate_uint_range "$2" 1 32 || return "${NAOKO_EXIT_USAGE}"; max_k="$2"; shift 2 ;;
+            --mc-runs)        [[ $# -ge 2 ]] && naoko_core_validate_uint_range "$2" 100 25000 || return "${NAOKO_EXIT_USAGE}"; mc_runs="$2"; shift 2 ;;
+            --seed)           [[ $# -ge 2 ]] && naoko_core_validate_uint_range "$2" 0 2147483647 || return "${NAOKO_EXIT_USAGE}"; user_seed="$2"; shift 2 ;;
+            --engine)         [[ $# -ge 2 ]] || return "${NAOKO_EXIT_USAGE}"; forced_eng="$2"; shift 2 ;;
+            --no-llm)         no_llm="1"; shift ;;
+            --enable-browser-engines) browser_on="1"; shift ;;
+            --user-agent)     [[ $# -ge 2 ]] || return "${NAOKO_EXIT_USAGE}"; u_ua="$2"; shift 2 ;;
+            --cookie-file)    [[ $# -ge 2 ]] || return "${NAOKO_EXIT_USAGE}"; u_ck="$2"; shift 2 ;;
+            --session-dir)    [[ $# -ge 2 ]] || return "${NAOKO_EXIT_USAGE}"; v_dir="$2"; shift 2 ;;
+            --format)         [[ $# -ge 2 ]] || return "${NAOKO_EXIT_USAGE}"; fmt="$2"; shift 2 ;;
+            --json)           fmt="json"; shift ;;
+            -q|--quiet)       quiet="1"; shift ;;
+            -v|--verbose)     export NAOKO_VERBOSE=1; shift ;;
+            --)               shift; while [[ $# -gt 0 ]]; do pos_name="${pos_name:+${pos_name} }$1"; shift; done ;;
+            -*)               naoko_core_log_err "Unknown option: $1"; return "${NAOKO_EXIT_USAGE}" ;;
+            *)                pos_name="${pos_name:+${pos_name} }$1"; shift ;;
+        esac
+    done
+    case "${fmt}" in text|json|csv|tsv|xml) ;; *) naoko_core_log_err "Invalid --format: ${fmt}"; return "${NAOKO_EXIT_USAGE}" ;; esac
+    [[ -n "${name_q}" || -z "${pos_name}" ]] || name_q="${pos_name}"
+    [[ -z "${name_q}" ]] || name_q="$(naoko_core_sanitize_name_query "${name_q}")" || return "${NAOKO_EXIT_USAGE}"
+    if [[ -z "${name_q}" && -z "${orcid_q}" && -z "${oa_q}" && -z "${from_file}" && -z "${from_snap}" ]]; then
+        naoko_core_log_err "Specify a researcher name, --orcid, --openalex, --from-file, or --from-snapshot."
+        return "${NAOKO_EXIT_USAGE}"
+    fi
+    _NAOKO_RUNTIME_TMPDIR="$(naoko_core_mktemp_dir)" || return "${NAOKO_EXIT_RUNTIME}"
+    naoko_run_pipeline "${_NAOKO_RUNTIME_TMPDIR}" "${from_snap}" "${from_file}" "${save_snap}" "${no_llm}" \
+        "${forced_eng}" "${name_q}" "${orcid_q}" "${oa_q}" "${aff_q}" "${cc_q}" "${fld_q}" \
+        "${deg_q}" "${pdoc_q}" "${hon_q}" "${py_q}" "${brd_q}" "${gr_q}" \
+        "${years_t}" "${max_k}" "${mc_runs}" "${user_seed}" "${fmt}" "${quiet}" "${browser_on}" "${u_ua}" "${u_ck}" "${v_dir}"
+}
+
+naoko_main "$@"
