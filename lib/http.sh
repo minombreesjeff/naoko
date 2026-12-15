@@ -11,6 +11,7 @@ readonly _NAOKO_HTTP_SH_LOADED=1
 readonly NAOKO_HTTP_HARD_MAX_BYTES=4194304
 readonly NAOKO_HTTP_HARD_MAX_RETRIES=5
 readonly NAOKO_HTTP_SKIP_NO_AUTH=10
+readonly NAOKO_HTTP_NOT_FOUND=11
 
 # RFC 3986 UTF-8 percent-encoder in pure POSIX awk (builds 0..255 octet map under LC_ALL=C).
 readonly _NAOKO_HTTP_AWK_URLENC='
@@ -393,6 +394,7 @@ EOF_CURL_CFG
     fi
     case "${http_code}" in
       200|201|202|204) [[ "${curl_rc}" -eq 0 ]] && return 0 ;;
+      404) [[ "${curl_rc}" -eq 0 ]] && return "${NAOKO_HTTP_NOT_FOUND}"; break ;;
       429|500|502|503|504|"000"|"")
         if [[ "${attempt}" -lt "${max_attempts}" ]]; then
           naoko_http_sleep_backoff_ms "${attempt}" 600 5000; continue

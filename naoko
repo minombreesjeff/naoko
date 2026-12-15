@@ -103,53 +103,100 @@ naoko_compute_seed_hex() {
   fi
 }
 
-naoko_discover_stubs() {
-  local work_dir="$1" name_q="$2" orcid_q="$3" oa_q="$4" aff_q="$5" cc_q="$6" max_k="$7" browser_on="$8" u_ua="$9" u_ck="${10}" v_dir="${11}"
-  local resp="${work_dir}/disc.json" raw_stubs="" gs_snips=""
-  if [[ -n "${oa_q}" ]]; then
-    if naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "openalex_author_by_id" "${resp}" "" "${oa_q}" "" "" 1 "" "${u_ua}" "${u_ck}" "${v_dir}"; then
-      raw_stubs="$(naoko_core_openalex_authors_to_stubs "${resp}" || true)"
-    fi
-  elif [[ -n "${orcid_q}" ]]; then
-    if naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "openalex_author_by_id" "${resp}" "" "orcid:${orcid_q}" "" "" 1 "" "${u_ua}" "${u_ck}" "${v_dir}" 2>/dev/null; then
-      raw_stubs="$(naoko_core_openalex_authors_to_stubs "${resp}" || true)"
-    fi
-    if [[ -z "${raw_stubs}" ]]; then
-      if naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "openalex_authors" "${resp}" "${orcid_q}" "" "" "" 1 "" "${u_ua}" "${u_ck}" "${v_dir}" 2>/dev/null; then
-        raw_stubs="$(naoko_core_openalex_authors_to_stubs "${resp}" || true)"
-      fi
-    fi
-  fi
-  if [[ -z "${raw_stubs}" && -n "${name_q}" ]]; then
-    if naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "openalex_authors" "${resp}" "${name_q}" "" "" "" 1 "" "${u_ua}" "${u_ck}" "${v_dir}"; then
-      raw_stubs="$(naoko_core_openalex_authors_to_stubs "${resp}" || true)"
-    fi
-  fi
-  if [[ -z "${raw_stubs}" && -n "${name_q}" ]]; then
-    if naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "semanticscholar_author_search" "${resp}" "${name_q}" "" "" "" 1 "" "${u_ua}" "${u_ck}" "${v_dir}" 2>/dev/null; then
-      raw_stubs="$(naoko_core_s2_authors_to_stubs "${resp}" || true)"
-    fi
-  fi
-  if [[ -z "${raw_stubs}" && "${browser_on}" == "1" && -n "${name_q}" ]]; then
-    if naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "google_scholar_profiles" "${resp}" "${name_q}" "" "" "" 1 "" "${u_ua}" "${u_ck}" "${v_dir}" 2>/dev/null; then
-      gs_snips="$(naoko_http_parse_html_snippets "html:gscholar_authors" "${resp}" 2>/dev/null || true)"
-      [[ -n "${gs_snips}" ]] && raw_stubs="$(_NK_NM="${name_q}" LC_ALL=C awk -F '\t' 'NF>=3{printf "GS:%s\t%s\tunknown\t%s\tunknown\t0\t0\t0\t0\tgeneral\n", ($2!=""?$2:NR), ENVIRON["_NK_NM"], $3}' <<EOF_GS
-${gs_snips}
-EOF_GS
-)"
-    fi
-  fi
-  [[ -n "${raw_stubs}" ]] || return 1
-  _NK_AFF="${aff_q}" _NK_CC="${cc_q}" LC_ALL=C awk -F '\t' -v lim="${max_k}" '
+naoko_filter_stubs() {
+  local raw_stubs="$1" aff_q="$2" cc_q="$3" max_k="$4"
+  _NK_AFF="${aff_q}" _NK_CC="${cc_q}" LC_ALL=C awk -F '\t' -v lim="${max_k}" \
+    -v rc_empty="${NAOKO_DISC_NO_MATCH}" '
   BEGIN { af = tolower(ENVIRON["_NK_AFF"]); cc = toupper(ENVIRON["_NK_CC"]); kept = 0 }
   {
     if (af != "" && index(tolower($4), af) == 0) { next }
     if (cc != "" && toupper($5) != cc && $5 != "unknown") { next }
     kept++; print $0
     if (kept >= (lim + 0)) { exit 0 }
-  }' <<EOF_ST
+  }
+  END { if (kept == 0) { exit rc_empty } }' <<EOF_ST
 ${raw_stubs}
 EOF_ST
+}
+
+naoko_discover_by_id() {
+  local resp="$1" orcid_q="$2" oa_q="$3" u_ua="$4" u_ck="$5" v_dir="$6"
+  local raw_stubs="" rc=0 ok_cnt=0 err_cnt=0
+  if [[ -n "${oa_q}" ]]; then
+    rc=0; naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "openalex_author_by_id" "${resp}" "" "${oa_q}" "" "" 1 "" "${u_ua}" "${u_ck}" "${v_dir}" 2>/dev/null || rc=$?
+    if [[ "${rc}" -eq 0 ]]; then
+      if raw_stubs="$(naoko_core_openalex_authors_to_stubs "${resp}")"; then ok_cnt=1; else err_cnt=1; fi
+    elif [[ "${rc}" -eq "${NAOKO_HTTP_NOT_FOUND}" ]]; then
+      ok_cnt=1
+    else
+      err_cnt=1
+    fi
+  elif [[ -n "${orcid_q}" ]]; then
+    rc=0; naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "openalex_author_by_id" "${resp}" "" "orcid:${orcid_q}" "" "" 1 "" "${u_ua}" "${u_ck}" "${v_dir}" 2>/dev/null || rc=$?
+    if [[ "${rc}" -eq 0 ]]; then
+      if raw_stubs="$(naoko_core_openalex_authors_to_stubs "${resp}")"; then ok_cnt=1; else err_cnt=1; fi
+    elif [[ "${rc}" -ne "${NAOKO_HTTP_NOT_FOUND}" ]]; then
+      err_cnt=1
+    fi
+    if [[ -z "${raw_stubs}" ]]; then
+      rc=0; naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "openalex_authors" "${resp}" "${orcid_q}" "" "" "" 1 "" "${u_ua}" "${u_ck}" "${v_dir}" 2>/dev/null || rc=$?
+      if [[ "${rc}" -eq 0 ]]; then
+        if raw_stubs="$(naoko_core_openalex_authors_to_stubs "${resp}")"; then ok_cnt=1; err_cnt=0; else err_cnt=1; fi
+      else
+        err_cnt=1
+      fi
+    fi
+  fi
+  if [[ -n "${raw_stubs}" ]]; then
+    printf '%s\n' "${raw_stubs}"
+    return 0
+  fi
+  [[ "${ok_cnt}" -gt 0 && "${err_cnt}" -eq 0 ]] && return "${NAOKO_DISC_NO_MATCH}"
+  return 1
+}
+
+naoko_discover_stubs() {
+  local work_dir="$1" name_q="$2" orcid_q="$3" oa_q="$4" aff_q="$5" cc_q="$6" max_k="$7" browser_on="$8" u_ua="$9" u_ck="${10}" v_dir="${11}"
+  local resp="${work_dir}/disc.json" raw_stubs="" gs_snips="" rc=0 ok_cnt=0 err_cnt=0
+  if [[ -n "${oa_q}" || -n "${orcid_q}" ]]; then
+    rc=0; raw_stubs="$(naoko_discover_by_id "${resp}" "${orcid_q}" "${oa_q}" "${u_ua}" "${u_ck}" "${v_dir}")" || rc=$?
+    if [[ "${rc}" -eq 0 || "${rc}" -eq "${NAOKO_DISC_NO_MATCH}" ]]; then ok_cnt=1; else err_cnt=1; fi
+    [[ -n "${raw_stubs}" || -n "${name_q}" ]] || return "${rc}"
+  fi
+  if [[ -z "${raw_stubs}" && -n "${name_q}" ]]; then
+    rc=0; naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "openalex_authors" "${resp}" "${name_q}" "" "" "" 1 "" "${u_ua}" "${u_ck}" "${v_dir}" 2>/dev/null || rc=$?
+    if [[ "${rc}" -eq 0 ]]; then
+      if raw_stubs="$(naoko_core_openalex_authors_to_stubs "${resp}")"; then ok_cnt=$((ok_cnt + 1)); else err_cnt=$((err_cnt + 1)); fi
+    else
+      err_cnt=$((err_cnt + 1))
+    fi
+  fi
+  if [[ -z "${raw_stubs}" && -n "${name_q}" ]]; then
+    rc=0; naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "semanticscholar_author_search" "${resp}" "${name_q}" "" "" "" 1 "" "${u_ua}" "${u_ck}" "${v_dir}" 2>/dev/null || rc=$?
+    if [[ "${rc}" -eq 0 ]]; then
+      if raw_stubs="$(naoko_core_s2_authors_to_stubs "${resp}")"; then ok_cnt=$((ok_cnt + 1)); else err_cnt=$((err_cnt + 1)); fi
+    elif [[ "${ok_cnt}" -eq 0 || -n "${S2_API_KEY:-}" ]]; then
+      err_cnt=$((err_cnt + 1))
+    fi
+  fi
+  if [[ -z "${raw_stubs}" && "${browser_on}" == "1" && -n "${name_q}" ]]; then
+    rc=0; naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "google_scholar_profiles" "${resp}" "${name_q}" "" "" "" 1 "" "${u_ua}" "${u_ck}" "${v_dir}" 2>/dev/null || rc=$?
+    if [[ "${rc}" -eq 0 ]]; then
+      ok_cnt=$((ok_cnt + 1))
+      gs_snips="$(naoko_http_parse_html_snippets "html:gscholar_authors" "${resp}" 2>/dev/null || true)"
+      [[ -n "${gs_snips}" ]] && raw_stubs="$(_NK_NM="${name_q}" LC_ALL=C awk -F '\t' 'NF>=3{printf "GS:%s\t%s\tunknown\t%s\tunknown\t0\t0\t0\t0\tgeneral\n", ($2!=""?$2:NR), ENVIRON["_NK_NM"], $3}' <<EOF_GS
+${gs_snips}
+EOF_GS
+)"
+    else
+      err_cnt=$((err_cnt + 1))
+    fi
+  fi
+  if [[ -n "${raw_stubs}" ]]; then
+    naoko_filter_stubs "${raw_stubs}" "${aff_q}" "${cc_q}" "${max_k}" && return 0
+  fi
+  [[ "${ok_cnt}" -gt 0 && "${err_cnt}" -eq 0 ]] && return "${NAOKO_DISC_NO_MATCH}"
+  return 1
 }
 
 naoko_fetch_works_for_author() {
@@ -441,9 +488,14 @@ naoko_run_pipeline() {
       "${cc_q}" "${fld_q}" "${deg_q}" "${pdoc_q}" "${hon_q}" "${py_q}" "${brd_q}" "${gr_q}" "${cur_yr}" "${user_seed}" "${max_k}")" || return "${NAOKO_EXIT_RUNTIME}"
   else
     [[ "${quiet}" == "1" ]] || naoko_core_log_info "Querying bibliometric engines (max_candidates=${max_k})..."
-    stubs_tsv="$(naoko_discover_stubs "${work_dir}" "${name_q}" "${orcid_q}" "${oa_q}" "${aff_q}" "${cc_q}" "${max_k}" "${browser_on}" "${u_ua}" "${u_ck}" "${v_dir}" || true)"
+    local disc_rc=0
+    stubs_tsv="$(naoko_discover_stubs "${work_dir}" "${name_q}" "${orcid_q}" "${oa_q}" "${aff_q}" "${cc_q}" "${max_k}" "${browser_on}" "${u_ua}" "${u_ck}" "${v_dir}")" || disc_rc=$?
     if [[ -z "${stubs_tsv}" ]]; then
-      naoko_core_log_err "No matching author profiles discovered."
+      if [[ "${disc_rc}" -eq "${NAOKO_DISC_NO_MATCH}" ]]; then
+        naoko_core_log_info "Thank God I'm not on that one."
+      else
+        naoko_core_log_err "Bibliometric discovery failed due to a retrieval or connectivity error."
+      fi
       return "${NAOKO_EXIT_RUNTIME}"
     fi
     if [[ "${no_llm}" != "1" ]]; then

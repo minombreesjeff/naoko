@@ -9,6 +9,7 @@ readonly NAOKO_VERSION="1.1.0"
 readonly NAOKO_EXIT_OK=0
 readonly NAOKO_EXIT_RUNTIME=1
 readonly NAOKO_EXIT_USAGE=2
+readonly NAOKO_DISC_NO_MATCH=3
 readonly NAOKO_CORE_MAX_WRITE_BYTES=16777216
 
 # OpenAlex /authors flattened TSV -> 10-col candidate stub TSV:
@@ -398,20 +399,20 @@ naoko_core_log_info() {
 naoko_core_log_warn() {
   local clean=""
   clean="$(naoko_core_redact_msg "${1:-}")"
-  printf '[WARN] %s: %s\n' "$(LC_ALL=C date +'%H:%M:%S' 2>/dev/null || printf '00:00:00')" "${clean}" >&2
+  printf '[WARN] %s\n' "${clean}" >&2
 }
 
 naoko_core_log_err() {
   local clean=""
   clean="$(naoko_core_redact_msg "${1:-}")"
-  printf '[ERROR] %s: %s\n' "$(LC_ALL=C date +'%H:%M:%S' 2>/dev/null || printf '00:00:00')" "${clean}" >&2
+  printf '[ERROR] %s\n' "${clean}" >&2
 }
 
 naoko_core_log_debug() {
   [[ "${NAOKO_VERBOSE:-0}" == "1" ]] || return 0
   local clean=""
   clean="$(naoko_core_redact_msg "${1:-}")"
-  printf '[DEBUG] %s: %s\n' "$(LC_ALL=C date +'%H:%M:%S' 2>/dev/null || printf '00:00:00')" "${clean}" >&2
+  printf '[DEBUG] %s\n' "${clean}" >&2
 }
 
 naoko_core_current_year() {
