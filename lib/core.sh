@@ -221,11 +221,96 @@ BEGIN {
 
 # Terminal human-readable dossier renderer for EVALUATION_REPORT_TSV streams (NO_COLOR aware).
 readonly _NAOKO_CORE_AWK_RENDER_TEXT='
+function _nr_erfc(x,    neg, ax, t, y) {
+  neg = (x < 0.0) ? 1 : 0; ax = neg ? -x : x
+  if (ax > 26.0) { return neg ? 2.0 : 0.0 }
+  t = 1.0 / (1.0 + 0.3275911 * ax)
+  y = (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * exp(-ax * ax)
+  return neg ? (2.0 - y) : y
+}
+function _nr_pct_exceed(thr, m, s,    p) {
+  p = 50.0 * _nr_erfc(((thr + 0.0) - m) / (s * 1.4142135623730951))
+  if (p > 99.9) { return ">99.9%" }
+  if (p < 0.1)  { return " <0.1%" }
+  return sprintf("%5.1f%%", p)
+}
+function _nr_put(buf, center, txt,    L, st) {
+  L = length(txt); st = center - int(L / 2)
+  if (st < 1) { st = 1 }
+  if (st + L - 1 > length(buf)) { buf = buf sprintf("%*s", (st + L - 1) - length(buf), "") }
+  return substr(buf, 1, st - 1) txt substr(buf, st + L)
+}
+function _nr_fmt_h(v) {
+  if (v < 0.0) { v = 0.0 }
+  return (v >= 100.0) ? sprintf("%.0f", v) : sprintf("%.1f", v)
+}
+function _nr_render_bell(subj, tyr, hor, mu, sd, h_base, f_nm, f_med_now, f_sig_ln, f_med_fut, p_mu_fut, p_y_fut,    m, s, fmax, yfmt, title, uline, k, j, yv, axis, blank, r_val, r_bar, r_lbl, r_pct, fn_s, bv, bl, bt, tv, tl, tt, C_ROW) {
+  m = mu + 0.0; s = (sd + 0.0 < 0.5) ? 0.5 : (sd + 0.0)
+  fmax = 0.3989422804 / s
+  yfmt = (fmax < 0.14) ? "%5.3f" : "%5.2f"
+  title = sprintf("  %s%ss Predictive %d (+%d-Yr) h-index Normal Distribution: N(%.2f, %.2f^2)", subj, SQ, tyr, hor, m, s)
+  uline = "  "; for (k = 3; k <= length(title); k++) { uline = uline "=" }
+  printf "%s%s%s\n%s\n\n", B, title, R, uline
+  print "  Prob. Density"
+  print "        ^"
+  C_ROW[7] = "                        .---***---."
+  C_ROW[6] = "                     .-*     |     *-."
+  C_ROW[5] = "                   .*        |        *."
+  C_ROW[4] = "                 .*          |          *."
+  C_ROW[3] = "               .*            |            *."
+  C_ROW[2] = "            .-*              |              *-."
+  C_ROW[1] = "       .--*                  |                  *--."
+  for (k = 7; k >= 1; k--) {
+    yv = fmax * (k / 7.0)
+    printf "  " yfmt " |%s%s%s\n", yv, C, C_ROW[k], R
+  }
+  axis = "+----+----*----+----+----+----+----+----+----+----*----+---->"
+  printf "  " yfmt " %s Projected h (%d)\n", 0.0, axis, tyr
+  blank = sprintf("%76s", "")
+  r_val = blank
+  r_val = _nr_put(r_val, 11, _nr_fmt_h(m - 3.0 * s))
+  r_val = _nr_put(r_val, 19, _nr_fmt_h(m - 2.0 * s))
+  r_val = _nr_put(r_val, 29, _nr_fmt_h(m - 1.0 * s))
+  r_val = _nr_put(r_val, 39, _nr_fmt_h(m))
+  r_val = _nr_put(r_val, 49, _nr_fmt_h(m + 1.0 * s))
+  r_val = _nr_put(r_val, 59, _nr_fmt_h(m + 2.0 * s))
+  r_val = _nr_put(r_val, 68, _nr_fmt_h(m + 3.0 * s))
+  r_bar = blank
+  r_bar = _nr_put(r_bar, 19, "|"); r_bar = _nr_put(r_bar, 29, "|"); r_bar = _nr_put(r_bar, 39, "|")
+  r_bar = _nr_put(r_bar, 49, "|"); r_bar = _nr_put(r_bar, 59, "|")
+  r_lbl = blank
+  r_lbl = _nr_put(r_lbl, 19, "-2s"); r_lbl = _nr_put(r_lbl, 29, "-1s"); r_lbl = _nr_put(r_lbl, 39, "Mean")
+  r_lbl = _nr_put(r_lbl, 49, "+1s"); r_lbl = _nr_put(r_lbl, 59, "+2s")
+  r_pct = blank
+  r_pct = _nr_put(r_pct, 19, "(2.5%)"); r_pct = _nr_put(r_pct, 29, "(15.9%)"); r_pct = _nr_put(r_pct, 39, "(50%)")
+  r_pct = _nr_put(r_pct, 49, "(84.1%)"); r_pct = _nr_put(r_pct, 59, "(97.5%)")
+  sub(/[[:space:]]+$/, "", r_val); sub(/[[:space:]]+$/, "", r_bar)
+  sub(/[[:space:]]+$/, "", r_lbl); sub(/[[:space:]]+$/, "", r_pct)
+  print r_val; print r_bar; print r_lbl; print r_pct; print ""
+  fn_s = (length(f_nm) > 28) ? (substr(f_nm, 1, 25) "...") : f_nm
+  bv[1] = h_base + 0.0;    bl[1] = "Current Verified Baseline Floor";                                     bt[1] = "probability of exceeding"
+  bv[2] = p_mu_fut + 0.0;  bl[2] = sprintf("%d Career-Age Peer Cohort Mean (y = %.1f yrs)", tyr, p_y_fut); bt[2] = "probability of exceeding"
+  bv[3] = f_med_now + 0.0; bl[3] = sprintf("Current %s Median (P50)", fn_s);                              bt[3] = "probability of exceeding"
+  bv[4] = f_med_fut + 0.0; bl[4] = sprintf("%d Inflation-Adjusted Field Median (P50)", tyr);              bt[4] = "probability of exceeding"
+  bv[5] = (f_med_fut + 0.0) * exp(0.67449 * (f_sig_ln + 0.0)); bl[5] = sprintf("%d Top-25%% Global Field Threshold (P75)", tyr); bt[5] = "probability (breakout tail)"
+  for (k = 2; k <= 5; k++) {
+    tv = bv[k]; tl = bl[k]; tt = bt[k]; j = k - 1
+    while (j >= 1 && bv[j] > tv) {
+      bv[j + 1] = bv[j]; bl[j + 1] = bl[j]; bt[j + 1] = bt[j]; j--
+    }
+    bv[j + 1] = tv; bl[j + 1] = tl; bt[j + 1] = tt
+  }
+  printf "  %sBenchmark Overlay on %d Curve:%s\n", B, tyr, R
+  for (k = 1; k <= 5; k++) {
+    printf "   [h = %5.1f] %-52s --> %s%s%s %s\n", bv[k], bl[k], G, _nr_pct_exceed(bv[k], m, s), R, bt[k]
+  }
+  print ""
+}
 function _nr_commit() {
   if (cid == "") { return }
   n++
   C_ID[n]=cid; C_NM[n]=nm; C_OR[n]=orc; C_AF[n]=aff
-  F_CD[n]=fcd; F_NM[n]=fnm; F_MH[n]=fmh
+  F_CD[n]=fcd; F_NM[n]=fnm; F_MH[n]=fmh; F_SL[n]=fsl
   B_NT[n]=bnt; B_NP[n]=bnp; B_CT[n]=bct; B_HN[n]=bhn; B_GN[n]=bgn; B_I10[n]=bi10
   B_YN[n]=byn; B_MN[n]=bmn; B_JN[n]=bjn; B_QF[n]=bqf; B_LD[n]=bld; B_VL[n]=bvl; B_QV[n]=bqv
   P_HR[n]=phr; P_HM[n]=phm; P_HS[n]=phs; P_P10[n]=pp10; P_P50[n]=pp50; P_P90[n]=pp90
@@ -237,7 +322,7 @@ function _nr_commit() {
   cid = ""
 }
 BEGIN {
-  FS = "\t"
+  FS = "\t"; SQ = sprintf("%c", 39)
   if (use_color == 1) {
     B = sprintf("%c[1m", 27); C = sprintf("%c[36m", 27); G = sprintf("%c[32m", 27); Y = sprintf("%c[33m", 27); R = sprintf("%c[0m", 27)
   } else { B = ""; C = ""; G = ""; Y = ""; R = "" }
@@ -245,7 +330,7 @@ BEGIN {
 }
 $1 == "=== BEGIN_REPORT" || $1 == "=== END_REPORT" { _nr_commit(); next }
 $1 == "CANDIDATE" { _nr_commit(); cid=$2; nm=$3; orc=$4; aff=$5; next }
-$1 == "FIELD"     { fcd=$2; fnm=$4; fmh=$5; next }
+$1 == "FIELD"     { fcd=$2; fnm=$4; fmh=$5; fsl=$6; next }
 $1 == "BASELINE"  { bnt=$2; bnp=$3; bct=$4; bhn=$5; bgn=$6; bi10=$7; byn=$8; bmn=$10; bjn=$11; bqf=$13; bld=$14; bvl=$15; bqv=$17; next }
 $1 == "PROJECTION"{ phr=$2; pgm=$12; pi10=$14; pcm=$16; pnm=$20; pac=$25; phm=$26; phs=$27; pp10=$29; pp50=$30; pp90=$31; pmf=$33; next }
 $1 == "GAUSSIANS" { gwzn=$2; gwpn=$3; gfmf=$6; gwzf=$7; gwpf=$8; gpmn=$9; gpsn=$10; gpzn=$11; gppn=$12; gpmf=$13; gpsf=$14; gpzf=$15; gppf=$16; next }
@@ -282,7 +367,7 @@ END {
     printf "   Synthetic IQ    : %s%s +/- %s%s (Pop. %sth pct | 68%% CI: [%s, %s] | 95%% CI: [%s, %s])\n", Y, Q_IM[i], Q_IS[i], R, Q_IP[i], Q_68L[i], Q_68H[i], Q_95L[i], Q_95H[i]
     printf "   Shockley Exec z : z = %s (%sth pct non-cognitive conscientiousness/stamina multiplier)\n", Q_EZ[i], Q_EP[i]
     printf "   Disclaimer      : Statistical credential/bibliometric group prior only; not a clinical test.\n\n"
-    printf "@@BELL\t%s\t%s\t%s\t%s\t%s\n\n", P_HM[i], P_HS[i], G_FMF[i], G_PMF[i], P_HR[i]
+    _nr_render_bell(C_NM[i], (cur_yr + 0) + (P_HR[i] + 0), P_HR[i] + 0, P_HM[i], P_HS[i], B_HN[i], F_NM[i], F_MH[i], (F_SL[i] != "" ? F_SL[i] : 0.680), G_FMF[i], G_PMF[i], (B_YN[i] + 0.0) + (P_HR[i] + 0.0))
   }
 }
 '
@@ -307,7 +392,7 @@ naoko_core_redact_msg() {
 naoko_core_log_info() {
   local clean=""
   clean="$(naoko_core_redact_msg "${1:-}")"
-  printf '[INFO] %s: %s\n' "$(LC_ALL=C date +'%H:%M:%S' 2>/dev/null || printf '00:00:00')" "${clean}" >&2
+  printf '%s\n' "${clean}" >&2
 }
 
 naoko_core_log_warn() {
@@ -551,25 +636,7 @@ naoko_core_interpolate_prompt() {
 
 naoko_core_render_text_reports() {
   local color_flag="${1:-0}"
-  local rendered="" line="" hm="" hs="" fm="" pm="" hr=""
-  rendered="$(LC_ALL=C awk -v use_color="${color_flag}" "${_NAOKO_CORE_AWK_RENDER_TEXT}")" || return 1
-  while IFS= read -r line || [[ -n "${line}" ]]; do
-    case "${line}" in
-      @@BELL$'\t'*)
-        hm="$(printf '%s\n' "${line}" | cut -f2)"
-        hs="$(printf '%s\n' "${line}" | cut -f3)"
-        fm="$(printf '%s\n' "${line}" | cut -f4)"
-        pm="$(printf '%s\n' "${line}" | cut -f5)"
-        hr="$(printf '%s\n' "${line}" | cut -f6)"
-        if declare -F naoko_model_render_ascii_bell >/dev/null 2>&1; then
-          naoko_model_render_ascii_bell "${hm}" "${hs}" "${fm}" "${pm}" "${hr}"
-        fi
-        ;;
-      *)
-        printf '%s\n' "${line}"
-        ;;
-    esac
-  done <<EOF_REN
-${rendered}
-EOF_REN
+  local cur_yr=""
+  cur_yr="$(naoko_core_current_year)"
+  LC_ALL=C awk -v use_color="${color_flag}" -v cur_yr="${cur_yr}" "${_NAOKO_CORE_AWK_RENDER_TEXT}"
 }
