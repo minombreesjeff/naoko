@@ -111,8 +111,13 @@ naoko_discover_stubs() {
             raw_stubs="$(naoko_core_openalex_authors_to_stubs "${resp}" || true)"
         fi
     elif [[ -n "${orcid_q}" ]]; then
-        if naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "openalex_author_by_id" "${resp}" "" "https://orcid.org/${orcid_q}" "" "" 1 "" "${u_ua}" "${u_ck}" "${v_dir}"; then
+        if naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "openalex_author_by_id" "${resp}" "" "orcid:${orcid_q}" "" "" 1 "" "${u_ua}" "${u_ck}" "${v_dir}" 2>/dev/null; then
             raw_stubs="$(naoko_core_openalex_authors_to_stubs "${resp}" || true)"
+        fi
+        if [[ -z "${raw_stubs}" ]]; then
+            if naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "openalex_authors" "${resp}" "${orcid_q}" "" "" "" 1 "" "${u_ua}" "${u_ck}" "${v_dir}" 2>/dev/null; then
+                raw_stubs="$(naoko_core_openalex_authors_to_stubs "${resp}" || true)"
+            fi
         fi
     fi
     if [[ -z "${raw_stubs}" && -n "${name_q}" ]]; then
