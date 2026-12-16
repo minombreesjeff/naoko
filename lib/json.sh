@@ -268,6 +268,75 @@ END {
 '
 
 # Enforces config/prompts.json candidate_enrichment_v1 enums (mawk/BSD-awk string-regex safe).
+readonly _NAOKO_JSON_AWK_LLM_TEXT='
+BEGIN {
+  mode = ENVIRON["_NJ_MODE"]
+  op = ".output["; oplen = length(op)
+  gp = ".candidates[0].content.parts["; gplen = length(gp)
+  max_o = -1; max_p = -1; has_top = 0
+}
+NF >= 3 {
+  p = $1; vt = $2
+  rv = substr($0, length(p) + length(vt) + 3)
+  if (mode == ".output[].content[].text") {
+    if (p == ".output_text" && vt == "string") { top_txt = _nj_unesc(rv); has_top = 1; next }
+    if (substr(p, 1, oplen) != op) { next }
+    rest = substr(p, oplen + 1); rb = index(rest, "]")
+    if (rb <= 1) { next }
+    ois = substr(rest, 1, rb - 1)
+    if (ois !~ /^[0-9]+$/) { next }
+    oi = ois + 0; if (oi >= 256) { next }
+    if (oi > max_o) { max_o = oi }
+    osub = substr(rest, rb + 2)
+    if (osub == "type" && vt == "string") { O_TY[oi] = _nj_unesc(rv); next }
+    if (substr(osub, 1, 8) != "content[") { next }
+    crest = substr(osub, 9); crb = index(crest, "]")
+    if (crb <= 1) { next }
+    cis = substr(crest, 1, crb - 1)
+    if (cis !~ /^[0-9]+$/) { next }
+    ci = cis + 0; if (ci >= 256) { next }
+    if (ci > C_MAX[oi] + 0 || !((oi) in C_MAX)) { C_MAX[oi] = ci }
+    csub = substr(crest, crb + 2)
+    if (csub == "type" && vt == "string") { C_TY[oi SUBSEP ci] = _nj_unesc(rv) }
+    else if (csub == "text" && vt == "string") { C_TX[oi SUBSEP ci] = _nj_unesc(rv); C_HAS[oi SUBSEP ci] = 1 }
+  } else if (mode == ".candidates[0].content.parts[].text") {
+    if (substr(p, 1, gplen) != gp) { next }
+    rest = substr(p, gplen + 1); rb = index(rest, "]")
+    if (rb <= 1) { next }
+    pis = substr(rest, 1, rb - 1)
+    if (pis !~ /^[0-9]+$/) { next }
+    pi = pis + 0; if (pi >= 256) { next }
+    if (pi > max_p) { max_p = pi }
+    psub = substr(rest, rb + 2)
+    if (psub == "thought" && vt == "boolean" && rv == "true") { P_TH[pi] = 1 }
+    else if (psub == "text" && vt == "string") { P_TX[pi] = _nj_unesc(rv); P_HAS[pi] = 1 }
+  }
+}
+END {
+  out = ""; found = 0
+  if (mode == ".output[].content[].text") {
+    for (i = 0; i <= max_o; i++) {
+      if (O_TY[i] != "" && O_TY[i] != "message") { continue }
+      cmax = (i in C_MAX) ? C_MAX[i] : -1
+      for (k = 0; k <= cmax; k++) {
+        if (!((i SUBSEP k) in C_HAS)) { continue }
+        ct = C_TY[i SUBSEP k]
+        if (ct != "" && ct != "output_text" && ct != "text") { continue }
+        out = found ? (out "\n" C_TX[i SUBSEP k]) : C_TX[i SUBSEP k]
+        found++
+      }
+    }
+    if (!found && has_top) { out = top_txt; found = 1 }
+  } else if (mode == ".candidates[0].content.parts[].text") {
+    for (k = 0; k <= max_p; k++) {
+      if ((k in P_HAS) && !P_TH[k]) { out = out P_TX[k]; found++ }
+    }
+  }
+  if (!found || out == "") { exit 1 }
+  printf "%s\n", out
+}
+'
+
 readonly _NAOKO_JSON_AWK_ENRICHMENT_NORM='
 function _nj_enum(val, allowed_re, fallback) {
   return (val ~ allowed_re) ? val : fallback
@@ -447,6 +516,25 @@ naoko_json_extract_embedded_object() {
   printf '%s\n' "${extracted}"
 }
 
+naoko_json_extract_llm_text() {
+  local extract_path="${1:-}"
+  local src="${2:--}"
+  [[ -n "${extract_path}" ]] || { printf 'ERR\tEINVAL\tempty_llm_extract_path\n' >&2; return 1; }
+  case "${extract_path}" in
+    ".output[].content[].text"|".candidates[0].content.parts[].text")
+      local flat=""
+      flat="$(naoko_json_flatten "${src}")" || return $?
+      _NJ_MODE="${extract_path}" LC_ALL=C awk -F '\t' \
+        "${_NAOKO_JSON_AWK_UNESCAPE}${_NAOKO_JSON_AWK_LLM_TEXT}" <<EOF_LFLAT
+${flat}
+EOF_LFLAT
+      ;;
+    *)
+      naoko_json_get "${extract_path}" "${src}"
+      ;;
+  esac
+}
+
 naoko_json_parse_enrichment_tsv() {
   local raw_llm_text="${1:-}"
   local clean_json="" inj_flag="" raw_rows=""
@@ -482,8 +570,15 @@ naoko_json_build_llm_payload() {
         "${q_mod}" "${temp}" "${max_toks}" "${q_sys}" "${q_usr}"
       ;;
     gemini_grounded)
-      printf '{"systemInstruction":{"parts":[{"text":%s}]},"contents":[{"role":"user","parts":[{"text":%s}]}],"tools":[{"google_search":{}}],"generationConfig":{"temperature":%s,"maxOutputTokens":%s}}\n' \
-        "${q_sys}" "${q_usr}" "${temp}" "${max_toks}"
+      local g_cfg=""
+      g_cfg="$(printf '{"temperature":%s,"maxOutputTokens":%s}' "${temp}" "${max_toks}")"
+      case "${model_name}" in
+        gemini-2.5-flash|gemini-2.5-flash-*)
+          g_cfg="$(printf '{"temperature":%s,"maxOutputTokens":%s,"thinkingConfig":{"thinkingBudget":0}}' "${temp}" "${max_toks}")"
+          ;;
+      esac
+      printf '{"systemInstruction":{"parts":[{"text":%s}]},"contents":[{"role":"user","parts":[{"text":%s}]}],"tools":[{"google_search":{}}],"generationConfig":%s}\n' \
+        "${q_sys}" "${q_usr}" "${g_cfg}"
       ;;
     openai_responses_search)
       printf '{"model":%s,"instructions":%s,"input":%s,"tools":[{"type":"web_search_preview"}],"temperature":%s,"max_output_tokens":%s}\n' \

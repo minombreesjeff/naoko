@@ -286,7 +286,7 @@ naoko_try_llm_enrichment() {
     rc=0
     naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "${eng}" "${resp_f}" "${subj_name}" "" "" "" 1 "${post_f}" "${u_ua}" "${u_ck}" "${v_dir}" || rc=$?
     [[ "${rc}" -eq "${NAOKO_HTTP_SKIP_NO_AUTH}" || "${rc}" -ne 0 ]] && continue
-    llm_txt="$(naoko_json_get "${x_path}" "${resp_f}" 2>/dev/null || true)"
+    llm_txt="$(naoko_json_extract_llm_text "${x_path}" "${resp_f}" 2>/dev/null || true)"
     if [[ -n "${llm_txt}" ]]; then
       naoko_json_parse_enrichment_tsv "${llm_txt}" 2>/dev/null && return 0
     fi
