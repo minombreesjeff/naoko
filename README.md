@@ -94,7 +94,7 @@ export OPENAI_API_KEY="sk-proj-..."
 
 When a single profile exhibits high cross-domain Shannon entropy (`H >= 0.52`) and disjoint co-author graphs (`Jaccard <= 0.06`), `naoko` automatically splits the works into `[homonym-split #1]` and `[homonym-split #2]` before running the math engine.
 
-### 1.4. Deterministic Snapshots: Freeze Today, Replay Offline Forever
+### 1.4. Deterministic Snapshots: Freeze Today, Replay Offline Forever (like your eggs bitch)
 
 Capture an atomic `0600` snapshot bundle (`# NAOKO_SNAPSHOT_V1`) once, then re-evaluate different time horizons, custom PRNG seeds, or export formats completely offline with zero network calls:
 
@@ -170,6 +170,11 @@ mkdir -p -m 700 ~/.config/naoko/sessions
 chmod 600 ~/.config/naoko/sessions/scholar.google.com.cookies
 chmod 600 ~/.config/naoko/sessions/scholar.google.com.ua
 ./naoko "Elena Rostova" --enable-browser-engines --session-dir ~/.config/naoko/sessions
+
+# Opt-in live browser cookie import (strictly read-only, nothing written back)
+./naoko "Elena Rostova" --enable-browser-engines --from-browser safari
+./naoko "Elena Rostova" --enable-browser-engines --from-browser firefox
+./naoko "Elena Rostova" --enable-browser-engines --from-browser chrome
 ```
 
 ---
@@ -240,6 +245,7 @@ Discipline  : Quantum Computing and Quantum Information (quantum_science_technol
   - **Linux:** Debian (`mawk` default), Slackware (`gawk` default), and any standard POSIX userland.
 - **Filesystems:** Verified on both case-insensitive and case-sensitive **APFS** and **HFS+**, as well as `ufs`, `ffs`, `zfs`, and `ext4`. All filenames are 7-bit lowercase ASCII `snake_case`.
 - **Base Utilities Used:** `awk` (BSD `bwk/nawk`, `mawk`, `gawk`), `sed` (POSIX BRE), `curl`, `tr`, `cut`, `sort`, `wc`, `od`, `mktemp`, `readlink`, optional `unzip` (only for `.xlsx`/`.ods` ingestion), and any one of `sha256sum`, `shasum`, `sha256`, `cksum -a sha256`, or `openssl`.
+- **Optional (Chrome-family live-cookie decryption only):** `security` (macOS built-in) or `secret-tool` (libsecret), capability-probed at runtime with a public-constant fallback. `sqlite3` is never required — live cookie databases are parsed by a pure-`awk` SQLite B-tree reader.
 
 ---
 
@@ -273,6 +279,7 @@ Discipline  : Quantum Computing and Quantum Information (quantum_science_technol
 | `--enable-browser-engines` | flag | off | Enable keyless HTML fallbacks (`duckduckgo_html`, `google_scholar_profiles`) |
 | `--user-agent` | `STR` | polite UA | Custom User-Agent for browser-capable engines (`<= 512` chars) |
 | `--cookie-file` | `PATH` | none | Exported Netscape `cookies.txt` (strictly host-pinned per request) |
+| `--from-browser` | `ID` | none | Opt-in read-only live cookie import (`safari`, `chrome`, `chromium`, `brave`, `edge`, `vivaldi`, `opera`, `firefox`, `librewolf`, `waterfox`, `lynx`) |
 | `--session-dir` | `DIR` | XDG path | `0600` per-host session vault (`~/.config/naoko/sessions`) |
 | `--cookie-help` | flag | — | Print safe cookie/UA export instructions and exit `0` |
 | `--format` | `FMT` | `text` | Output format: `text`, `json`, `csv`, `tsv`, `xml` |
@@ -495,6 +502,7 @@ Because `>95%` of within-PhD output variance is non-cognitive, `naoko` simultane
 │   └── prompts.json
 └── lib/
     ├── core.sh
+    ├── cookies_live.sh
     ├── http.sh
     ├── json.sh
     ├── math.sh
@@ -514,6 +522,7 @@ Because `>95%` of within-PhD output variance is non-cognitive, `naoko` simultane
 9. **`lib/tabular.sh` (Spreadsheet & Bibliographic Processor):** Magic-byte and header detector + parsers for RFC 4180 CSV/TSV, Excel `.xlsx` (`sharedStrings.xml` + `inlineStr`), LibreOffice `.ods`, SpreadsheetML `.xml` (with zip-bomb ratio and anti-XXE `<!ENTITY` guards), BibTeX `.bib`, and RIS `.ris`, paired with a formula-injection-guarded report exporter (`csv`, `tsv`, `xml`, `json`).
 10. **`lib/models.sh` (Disambiguation, Scientometric & Psychometric Engine):** Pure deterministic domain core implementing hybrid ASJC/venue field resolution, Shannon-entropy + Jaccard chimera splitting, Empirical-Bayes $Q$-Monte Carlo + Field-Acuna ensemble projection, whole-field log-Gaussian and peer-cohort Gaussian placement, and the 3-Gate Bayesian synthetic IQ + Shockley execution heuristic.
 11. **`lib/session.sh` (Hardened Session & `0600` Cookie Vault Manager):** Enforces case-insensitive blocking of live browser profiles and credential stores, cross-OS owner-only (`0600`) permission checks, RFC 6265 / Netscape 7-column cookie host/path/expiry pinning (`#HttpOnly_` aware), and CRLF-proof `curl` config quoting.
+12. **`lib/cookies_live.sh` (Opt-In Live Browser Cookie Import):** Default-deny, read-only importer reachable only through `--from-browser`. Ships a pure-POSIX-`awk` SQLite 3 B-tree reader (`moz_cookies` for Firefox/LibreWolf/Waterfox, `cookies` for Chrome/Chromium/Brave/Edge/Vivaldi/Opera), a `Cookies.binarycookies` binary parser for Safari, and a Netscape-jar passthrough for `lynx`; Chrome-family `v10`/`v11` values decrypt locally via PBKDF2-HMAC-SHA1 + AES-128-CBC (`openssl`; `v20` App-Bound refused), and every row lands in the same `0600` host-pinned scratch jar as `--cookie-file`. Nothing is ever written back to a browser profile.
 
 ---
 
@@ -521,7 +530,8 @@ Because `>95%` of within-PhD output variance is non-cognitive, `naoko` simultane
 
 - **Zero `argv` Secret Leakage:** API tokens, cookies, and custom User-Agents never appear on the `curl` command line (`ps aux` / `procfs` safe); all sensitive headers are streamed via `stdin` (`curl --config -`) and scrubbed from `stderr` diagnostics.
 - **Anti-SSRF & Anti-DNS-Rebinding:** Outbound traffic is locked to `https://` on port `443` with `--max-redirs 0` against `13` allowlisted hosts; resolved IPs are checked against private/reserved IPv4 and IPv6 CIDRs and pinned to the socket via `--resolve`.
-- **Live Browser Profile Isolation:** Passing paths inside Safari, Chrome, Firefox, Chromium, Brave, Keychain, `.ssh`, `.gnupg`, or `.aws` directories is rejected before and after physical symlink resolution.
+- **Live Browser Profile Isolation:** Passing paths inside Safari, Chrome, Firefox, Chromium, Brave, Keychain, `.ssh`, `.gnupg`, or `.aws` directories is rejected before and after physical symlink resolution — the single sanctioned exception is the explicit `--from-browser <id>` opt-in (next bullet), which touches cookie stores only.
+- **Opt-In Live Cookie Import (`--from-browser`):** Live browser cookie stores are never touched unless the user explicitly passes `--from-browser <id>`. When opted in, `naoko` opens the store strictly read-only (SQLite pages / `Cookies.binarycookies` bytes / Netscape jar), copies only cookie rows into a `0600` scratch jar deleted at exit, applies the same per-host pinning as `--cookie-file`, and never writes back to the browser profile. Chrome-family values are decrypted locally with the browser's own OS key/Keychain entry; no key material or cookie value is ever printed, logged, or placed in `argv`.
 - **Parser & Decompression Bombs:** Hard caps guard HTTP responses (`4 MiB`), JSON payloads (`4 MiB`, depth `32`), XML entities (XXE blocked), `.xlsx`/`.ods` decompression ratios (`25x + 64 KiB`, max `16 MiB`), and CSV/XML export cells (spreadsheet formula injection neutralized).
 
 ---
