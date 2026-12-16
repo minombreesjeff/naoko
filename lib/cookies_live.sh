@@ -711,3 +711,18 @@ naoko_cook_export_live() {
   store="$(naoko_cook_resolve_store "${browser}")" || return 1
   naoko_cook_export_live_from_path "${browser}" "${store}" "${out_file}"
 }
+
+naoko_cook_wire() {
+  local browser="$1" tmp_dir="$2" quiet="$3" existing_ck="$4"
+  local jar_path="${tmp_dir}/live_cookies.txt"
+  if [[ -n "${existing_ck}" ]]; then
+    naoko_core_log_err "--from-browser and --cookie-file are mutually exclusive."
+    return "${NAOKO_EXIT_USAGE}"
+  fi
+  if ! naoko_cook_export_live "${browser}" "${jar_path}"; then
+    naoko_core_log_err "Live browser cookie import failed for: ${browser}"
+    return "${NAOKO_EXIT_RUNTIME}"
+  fi
+  [[ "${quiet}" == "1" ]] || naoko_core_log_info "Imported live browser cookies (read-only): ${browser}"
+  printf '%s\n' "${jar_path}"
+}

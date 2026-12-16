@@ -519,9 +519,8 @@ naoko_run_pipeline() {
 }
 
 naoko_main() {
-  local name_q="" orcid_q="" oa_q="" aff_q="" cc_q="" fld_q="auto" fmt="text" quiet="0" pos_name=""
-  local from_file="" save_snap="" from_snap="" deg_q="" pdoc_q="" hon_q="" py_q="" brd_q="" gr_q=""
-  local years_t="10" max_k="5" mc_runs="3000" user_seed="" forced_eng="" no_llm="0" browser_on="0"
+  local name_q="" orcid_q="" oa_q="" aff_q="" cc_q="" fld_q="auto" fmt="text" quiet="0" pos_name="" from_file=""
+  local save_snap="" from_snap="" deg_q="" pdoc_q="" hon_q="" py_q="" brd_q="" gr_q="" years_t="10" max_k="5" mc_runs="3000" user_seed="" forced_eng="" no_llm="0" browser_on="0"
   local u_ua="" u_ck="" v_dir="${XDG_CONFIG_HOME:-${HOME:-}/.config}/naoko/sessions" from_browser=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -572,16 +571,7 @@ naoko_main() {
   fi
   _NAOKO_RUNTIME_TMPDIR="$(naoko_core_mktemp_dir)" || return "${NAOKO_EXIT_RUNTIME}"
   if [[ -n "${from_browser}" ]]; then
-    if [[ -n "${u_ck}" ]]; then
-      naoko_core_log_err "--from-browser and --cookie-file are mutually exclusive."
-      return "${NAOKO_EXIT_USAGE}"
-    fi
-    if ! naoko_cook_export_live "${from_browser}" "${_NAOKO_RUNTIME_TMPDIR}/live_cookies.txt"; then
-      naoko_core_log_err "Live browser cookie import failed for: ${from_browser}"
-      return "${NAOKO_EXIT_RUNTIME}"
-    fi
-    u_ck="${_NAOKO_RUNTIME_TMPDIR}/live_cookies.txt"
-    [[ "${quiet}" == "1" ]] || naoko_core_log_info "Imported live browser cookies (read-only): ${from_browser}"
+    u_ck="$(naoko_cook_wire "${from_browser}" "${_NAOKO_RUNTIME_TMPDIR}" "${quiet}" "${u_ck}")" || return $?
   fi
   naoko_run_pipeline "${_NAOKO_RUNTIME_TMPDIR}" "${from_snap}" "${from_file}" "${save_snap}" "${no_llm}" \
     "${forced_eng}" "${name_q}" "${orcid_q}" "${oa_q}" "${aff_q}" "${cc_q}" "${fld_q}" \
