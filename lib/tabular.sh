@@ -14,6 +14,7 @@ readonly NAOKO_TAB_MAX_COL_REPEAT=64
 
 # RFC 4180 streaming DSV (CSV/TSV) FSM in POSIX awk (handles quoted multiline cells & "" escapes).
 readonly _NAOKO_TAB_AWK_DSV='
+function _nt_fail(code) { err_code = code; exit code }
 function _nt_clean_cell(s) {
   gsub(/[\t\r\n]+/, " ", s)
   gsub(/^[[:space:]]+|[[:space:]]+$/, "", s)
@@ -23,7 +24,7 @@ function _nt_flush_row(    c, out) {
   if (col_idx == 1 && cur == "" && !row_quoted) { return }
   cells[col_idx] = _nt_clean_cell(cur)
   row_cnt++
-  if (row_cnt > max_rows) { exit 2 }
+  if (row_cnt > max_rows) { _nt_fail(2) }
   out = cells[1]
   for (c = 2; c <= col_idx; c++) { out = out "\t" cells[c] }
   print out
@@ -33,13 +34,13 @@ function _nt_flush_row(    c, out) {
 BEGIN {
   delim = ENVIRON["_NT_DELIM"]
   if (delim == "") { delim = "," }
-  in_q = 0; col_idx = 1; cur = ""; row_cnt = 0; row_quoted = 0; tot_b = 0
+  in_q = 0; col_idx = 1; cur = ""; row_cnt = 0; row_quoted = 0; tot_b = 0; err_code = 0
 }
 {
   line = $0
   sub(/\r$/, "", line)
   tot_b += length(line) + 1
-  if (tot_b > max_bytes) { exit 2 }
+  if (tot_b > max_bytes) { _nt_fail(2) }
   if (in_q) { cur = cur " " }
   n = length(line); i = 1
   while (i <= n) {
@@ -68,13 +69,15 @@ BEGIN {
   if (!in_q) { _nt_flush_row() }
 }
 END {
-  if (in_q) { exit 4 }
+  if (err_code != 0) { exit err_code }
+  if (in_q) { _nt_fail(4) }
   if (col_idx > 1 || cur != "") { _nt_flush_row() }
 }
 '
 
 # XML entity unescaper, base-26 column decoder, and anti-XXE guard (BSD/mawk/gawk safe).
 readonly _NAOKO_TAB_AWK_XML_HELPERS='
+function _nt_fail(code) { err_code = code; exit code }
 function _nt_xml_unesc(s,    sq) {
   sq = sprintf("%c", 39)
   gsub(/&lt;/, "<", s); gsub(/&gt;/, ">", s)
@@ -98,24 +101,27 @@ function _nt_col_to_idx(ref,    i, n, c, k, acc) {
 function _nt_check_xxe(chunk,    u) {
   u = toupper(chunk)
   if (index(u, "<!ENTITY") > 0 || (index(u, "<!DOCTYPE") > 0 && (index(u, "SYSTEM") > 0 || index(u, "PUBLIC") > 0))) {
-    exit 5
+    _nt_fail(5)
   }
 }
+BEGIN { err_code = 0 }
 '
 
 readonly _NAOKO_TAB_AWK_XLSX='
 FILENAME == ARGV[1] {
   _nt_check_xxe($0)
   s = s " " $0
-  if (length(s) > max_bytes) { exit 2 }
+  if (length(s) > max_bytes) { _nt_fail(2) }
   next
 }
 {
   _nt_check_xxe($0)
   sh = sh " " $0
-  if (length(sh) > max_bytes) { exit 2 }
+  if (length(sh) > max_bytes) { _nt_fail(2) }
 }
 END {
+  if (err_code != 0) { exit err_code }
+  _nt_check_xxe(s); _nt_check_xxe(sh)
   n_si = 0; rem = s; s = ""
   while (match(rem, /<si[^>]*>/)) {
     rem = substr(rem, RSTART + RLENGTH)
@@ -139,7 +145,7 @@ END {
     rblk = substr(rem, 1, RSTART - 1)
     rem = substr(rem, RSTART + RLENGTH)
     rows++
-    if (rows > max_rows) { exit 2 }
+    if (rows > max_rows) { _nt_fail(2) }
     delete rcells; max_c = 0; cur_c = 0
     while (match(rblk, /<c([[:space:]][^>]*)?>/)) {
       ctag = substr(rblk, RSTART, RLENGTH)
@@ -187,9 +193,11 @@ readonly _NAOKO_TAB_AWK_SPREADSHEETML='
 {
   _nt_check_xxe($0)
   buf = buf " " $0
-  if (length(buf) > max_bytes) { exit 2 }
+  if (length(buf) > max_bytes) { _nt_fail(2) }
 }
 END {
+  if (err_code != 0) { exit err_code }
+  _nt_check_xxe(buf)
   rows = 0; rem = buf; buf = ""
   is_ods = (index(rem, "table:table-row") > 0) ? 1 : 0
   row_open_re   = is_ods ? "<table:table-row[^>]*>"  : "<(ss:)?Row[^>]*>"
@@ -204,7 +212,7 @@ END {
     rblk = substr(rem, 1, RSTART - 1)
     rem = substr(rem, RSTART + RLENGTH)
     rows++
-    if (rows > max_rows) { exit 2 }
+    if (rows > max_rows) { _nt_fail(2) }
     delete rcells; cur_c = 0; max_c = 0
     while (match(rblk, cell_open_re)) {
       ctag = substr(rblk, RSTART, RLENGTH)
@@ -594,8 +602,7 @@ naoko_tab_detect_format() {
 }
 
 naoko_tab_safe_unzip_member() {
-  local archive="${1:-}"
-  local member="${2:-}"
+  local archive="${1:-}" member="${2:-}" allow_missing="${3:-0}"
   naoko_tab_check_file_bounds "${archive}" || return 1
   command -v unzip >/dev/null 2>&1 || { printf 'ERR\tENOSYS\tunzip_not_installed\n' >&2; return 1; }
   case "${member}" in ''|*..*|/*|*[!A-Za-z0-9_./-]*) return 1 ;; esac
@@ -610,14 +617,24 @@ naoko_tab_safe_unzip_member() {
     | LC_ALL=C tr -d '\000' \
     | LC_ALL=C awk -v cap="${byte_cap}" '{
       tot += length($0) + 1
-      if (tot > (cap + 0)) { exit 2 }
+      if (tot > (cap + 0)) { exit 65 }
       print
     }' || rc=$?
-  if [[ "${rc}" -eq 2 ]]; then
+  [[ "${rc}" -eq 0 ]] && return 0
+  if [[ "${rc}" -eq 65 ]]; then
     printf 'ERR\tE2BIG\tzip_decompression_ratio_cap_exceeded\n' >&2
     return 1
   fi
-  return 0
+  if [[ "${allow_missing}" == "1" ]] && LC_ALL=C unzip -l "${archive}" >/dev/null 2>&1; then
+    if ! LC_ALL=C unzip -l "${archive}" 2>/dev/null | _NT_M="${member}" LC_ALL=C awk '
+      BEGIN { m = ENVIRON["_NT_M"]; L = length(m) }
+      { sub(/\r$/, ""); if (length($0) > L && substr($0, length($0) - L) == (" " m)) { f = 1; exit 0 } }
+      END { exit (f ? 0 : 1) }'; then
+      return 0
+    fi
+  fi
+  printf 'ERR\tEZIP\tzip_member_extract_failed:%s\n' "${member}" >&2
+  return 1
 }
 
 naoko_tab_parse_dsv() {
@@ -654,7 +671,7 @@ naoko_tab_parse_xlsx() {
   naoko_tab_check_file_bounds "${fpath}" || return 1
   [[ -n "${tmp_dir}" && -d "${tmp_dir}" ]] || { printf 'ERR\tEINVAL\tmissing_xlsx_tmpdir\n' >&2; return 1; }
   local ss_xml="${tmp_dir}/_nt_ss.xml" sh_xml="${tmp_dir}/_nt_sh1.xml" rc=0
-  naoko_tab_safe_unzip_member "${fpath}" "xl/sharedStrings.xml" > "${ss_xml}" || { rm -f "${ss_xml}"; return 1; }
+  naoko_tab_safe_unzip_member "${fpath}" "xl/sharedStrings.xml" 1 > "${ss_xml}" || { rm -f "${ss_xml}"; return 1; }
   naoko_tab_safe_unzip_member "${fpath}" "xl/worksheets/sheet1.xml" > "${sh_xml}" || { rm -f "${ss_xml}" "${sh_xml}"; return 1; }
   [[ -s "${sh_xml}" ]] || { rm -f "${ss_xml}" "${sh_xml}"; printf 'ERR\tEXML\tempty_xlsx_sheet1\n' >&2; return 1; }
   LC_ALL=C awk -v max_bytes="${NAOKO_TAB_MAX_UNZIP_BYTES}" \
