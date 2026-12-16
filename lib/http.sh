@@ -31,35 +31,101 @@ BEGIN {
 }
 '
 
-# Private, loopback, link-local, CGNAT, multicast, and IPv4-mapped IPv6 CIDR classifier (asuka S3).
+# Private, loopback, link-local, CGNAT, NAT64/6to4, multicast, and IPv4-mapped IPv6 classifier (S3).
 # Exits 0 if IP literal is PRIVATE/FORBIDDEN/MALFORMED, exits 1 if PUBLIC/ROUTABLE IP literal.
 readonly _NAOKO_HTTP_AWK_PRIVATE_IP='
+function _nh_parse_v4(s, V,   n, i, o) {
+  n = split(s, o, ".")
+  if (n != 4) { return 0 }
+  for (i = 1; i <= 4; i++) {
+    if (o[i] !~ /^[0-9]+$/) { return 0 }
+    if (length(o[i]) > 1 && substr(o[i], 1, 1) == "0") { return 0 }
+    V[i] = o[i] + 0
+    if (V[i] < 0 || V[i] > 255) { return 0 }
+  }
+  return 1
+}
+function _nh_priv_v4(a, b, c, d) {
+  if (a == 0 || a == 10 || a == 127 || a >= 224) { return 1 }
+  if (a == 100 && b >= 64 && b <= 127) { return 1 }
+  if (a == 169 && b == 254) { return 1 }
+  if (a == 172 && b >= 16 && b <= 31) { return 1 }
+  if (a == 192 && b == 0 && (c == 0 || c == 2)) { return 1 }
+  if (a == 192 && b == 88 && c == 99) { return 1 }
+  if (a == 192 && b == 168) { return 1 }
+  if (a == 198 && (b == 18 || b == 19)) { return 1 }
+  if (a == 198 && b == 51 && c == 100) { return 1 }
+  if (a == 203 && b == 0 && c == 113) { return 1 }
+  return 0
+}
+function _nh_hex16(s,   i, n, k, v) {
+  n = length(s)
+  if (n < 1 || n > 4 || s !~ /^[0-9a-f]+$/) { return -1 }
+  v = 0
+  for (i = 1; i <= n; i++) {
+    k = index("0123456789abcdef", substr(s, i, 1)) - 1
+    v = v * 16 + k
+  }
+  return v
+}
+function _nh_parse_v6(s, G,   i, lc, V4, dc, lft, rgt, nl, nr, L, R, zc, hv) {
+  if (index(s, ":::") > 0) { return 0 }
+  if (index(s, ".") > 0) {
+    lc = 0
+    for (i = 1; i <= length(s); i++) {
+      if (substr(s, i, 1) == ":") { lc = i }
+    }
+    if (lc == 0 || !_nh_parse_v4(substr(s, lc + 1), V4)) { return 0 }
+    s = substr(s, 1, lc) sprintf("%x:%x", V4[1] * 256 + V4[2], V4[3] * 256 + V4[4])
+  }
+  if (s !~ /^[0-9a-f:]+$/) { return 0 }
+  dc = index(s, "::")
+  if (dc > 0) {
+    lft = substr(s, 1, dc - 1); rgt = substr(s, dc + 2)
+    if (index(rgt, "::") > 0) { return 0 }
+    if (substr(lft, 1, 1) == ":" || substr(rgt, length(rgt), 1) == ":") { return 0 }
+    nl = (lft == "") ? 0 : split(lft, L, ":")
+    nr = (rgt == "") ? 0 : split(rgt, R, ":")
+    if (nl + nr > 7) { return 0 }
+    for (i = 1; i <= nl; i++) { hv = _nh_hex16(L[i]); if (hv < 0) return 0; G[i] = hv }
+    zc = 8 - nl - nr
+    for (i = 1; i <= zc; i++) { G[nl + i] = 0 }
+    for (i = 1; i <= nr; i++) { hv = _nh_hex16(R[i]); if (hv < 0) return 0; G[nl + zc + i] = hv }
+    return 1
+  }
+  if (substr(s, 1, 1) == ":" || substr(s, length(s), 1) == ":") { return 0 }
+  if (split(s, L, ":") != 8) { return 0 }
+  for (i = 1; i <= 8; i++) { hv = _nh_hex16(L[i]); if (hv < 0) return 0; G[i] = hv }
+  return 1
+}
 BEGIN {
   ip = tolower(ENVIRON["_NH_IP"])
-  gsub(/^[[:space:]\[]+|[[:space:]\]]+$/, "", ip)
-  if (ip == "" || ip == "localhost") { exit 0 }
-  if (substr(ip, 1, 7) == "::ffff:") { ip = substr(ip, 8) }
-  if (index(ip, ":") > 0) {
-    if (ip !~ /^[0-9a-f:]+$/) { exit 0 }
-    if (ip == "::" || ip == "::1" || ip == "0:0:0:0:0:0:0:1" || ip == "0:0:0:0:0:0:0:0") { exit 0 }
-    if (ip ~ /^fe[89ab][0-9a-f]*:/ || ip ~ /^f[cd][0-9a-f]*:/ || ip ~ /^ff[0-9a-f]*:/) { exit 0 }
-    if (ip ~ /^100::/ || ip ~ /^2001:db8:/) { exit 0 }
-    exit 1
+  gsub(/^[[:space:]]+|[[:space:]]+$/, "", ip)
+  if (substr(ip, 1, 1) == "[" && substr(ip, length(ip), 1) == "]") {
+    ip = substr(ip, 2, length(ip) - 2)
   }
-  n = split(ip, o, ".")
-  if (n != 4) { exit 0 }
-  for (i = 1; i <= 4; i++) {
-    if (o[i] !~ /^[0-9]+$/) { exit 0 }
-    v[i] = o[i] + 0
-    if (v[i] < 0 || v[i] > 255) { exit 0 }
+  if (ip == "" || ip == "localhost" || index(ip, "%") > 0) { exit 0 }
+  if (index(ip, ":") == 0) {
+    if (!_nh_parse_v4(ip, V)) { exit 0 }
+    exit (_nh_priv_v4(V[1], V[2], V[3], V[4]) ? 0 : 1)
   }
-  a = v[1]; b = v[2]
-  if (a == 0 || a == 10 || a == 127 || a >= 224) { exit 0 }
-  if (a == 169 && b == 254) { exit 0 }
-  if (a == 172 && b >= 16 && b <= 31) { exit 0 }
-  if (a == 192 && b == 168) { exit 0 }
-  if (a == 100 && b >= 64 && b <= 127) { exit 0 }
-  if (a == 198 && (b == 18 || b == 19)) { exit 0 }
+  if (!_nh_parse_v6(ip, G)) { exit 0 }
+  if (G[1] == 0 && G[2] == 0 && G[3] == 0 && G[4] == 0) {
+    if (G[5] == 0 && G[6] == 65535) {
+      exit (_nh_priv_v4(int(G[7] / 256), G[7] % 256, int(G[8] / 256), G[8] % 256) ? 0 : 1)
+    }
+    exit 0
+  }
+  if (G[1] == 100 && G[2] == 65435) {
+    if (G[3] == 0 && G[4] == 0 && G[5] == 0 && G[6] == 0) {
+      exit (_nh_priv_v4(int(G[7] / 256), G[7] % 256, int(G[8] / 256), G[8] % 256) ? 0 : 1)
+    }
+    exit 0
+  }
+  if (G[1] == 256 && G[2] == 0 && G[3] == 0 && G[4] == 0) { exit 0 }
+  if (G[1] == 8193 && (G[2] == 3512 || G[2] < 512)) { exit 0 }
+  if (G[1] == 8194 && _nh_priv_v4(int(G[2] / 256), G[2] % 256, int(G[3] / 256), G[3] % 256)) { exit 0 }
+  if (G[1] < 8192 || G[1] > 16383) { exit 0 }
   exit 1
 }
 '
@@ -186,14 +252,20 @@ naoko_http_resolve_and_pin_ip() {
     raw_ips="${NAOKO_HTTP_MOCK_DNS_IP}"
   elif command -v getent >/dev/null 2>&1; then
     raw_ips="$(LC_ALL=C getent ahosts "${host}" 2>/dev/null | awk '{print $1}' | sort -u || true)"
+    if [[ -z "${raw_ips}" ]]; then
+      raw_ips="$(LC_ALL=C getent hosts "${host}" 2>/dev/null | awk '{print $1}' | sort -u || true)"
+    fi
   fi
   if [[ -z "${raw_ips}" ]] && command -v dscacheutil >/dev/null 2>&1; then
-    raw_ips="$(LC_ALL=C dscacheutil -q host -a name "${host}" 2>/dev/null | awk '/ip_address:/{print $2}' || true)"
+    raw_ips="$(LC_ALL=C dscacheutil -q host -a name "${host}" 2>/dev/null | awk '/^(ip|ipv6)_address:/{print $2}' || true)"
   fi
   if [[ -z "${raw_ips}" ]] && command -v host >/dev/null 2>&1; then
     raw_ips="$(LC_ALL=C host "${host}" 2>/dev/null | awk '/has address/{print $NF} /has IPv6 address/{print $NF}' || true)"
   fi
-  [[ -n "${raw_ips}" ]] || return 0
+  if [[ -z "${raw_ips}" ]]; then
+    printf 'ERR\tES3\tdns_resolution_failed_or_empty:%s\n' "${host}" >&2
+    return 1
+  fi
   while IFS= read -r ip; do
     [[ -n "${ip}" ]] || continue
     if naoko_http_is_private_ip "${ip}"; then
@@ -201,8 +273,9 @@ naoko_http_resolve_and_pin_ip() {
       return 1
     fi
     case "${ip}" in
-      *:*) [[ -n "${first_v6}" ]] || first_v6="[${ip}]" ;;
-      *)   [[ -n "${first_v4}" ]] || first_v4="${ip}" ;;
+      \[*\]) [[ -n "${first_v6}" ]] || first_v6="${ip}" ;;
+      *:*)   [[ -n "${first_v6}" ]] || first_v6="[${ip}]" ;;
+      *)     [[ -n "${first_v4}" ]] || first_v4="${ip}" ;;
     esac
   done <<EOF_IPS
 ${raw_ips}
@@ -211,6 +284,9 @@ EOF_IPS
     printf '%s\n' "${first_v4}"
   elif [[ -n "${first_v6}" ]]; then
     printf '%s\n' "${first_v6}"
+  else
+    printf 'ERR\tES3\tdns_resolution_failed_or_empty:%s\n' "${host}" >&2
+    return 1
   fi
 }
 
