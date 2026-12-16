@@ -204,7 +204,7 @@ EOF_GS
 naoko_fetch_works_for_author() {
   local work_dir="$1" author_id="$2" out_works="$3" u_ua="$4" u_ck="$5" v_dir="$6"
   : > "${out_works}"
-  local page=1 max_p=3 resp="" chunk="" cnt=0
+  local page=1 max_p=3 resp="" chunk="" cnt=0 rc=0
   case "${author_id}" in
     GS:*)
       return 0
@@ -212,17 +212,19 @@ naoko_fetch_works_for_author() {
     S2:*)
       local s2_id="${author_id#S2:}"
       resp="${work_dir}/s2_works_${s2_id}.json"
-      if naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "semanticscholar_author_papers" "${resp}" "" "" "${s2_id}" "" 1 "" "${u_ua}" "${u_ck}" "${v_dir}" 2>/dev/null; then
-        naoko_core_s2_papers_to_tsv "${resp}" "${author_id}" > "${out_works}" || true
+      naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "semanticscholar_author_papers" "${resp}" "" "" "${s2_id}" "" 1 "" "${u_ua}" "${u_ck}" "${v_dir}" 2>/dev/null || rc=$?
+      if [[ "${rc}" -eq 0 ]]; then
+        naoko_core_s2_papers_to_tsv "${resp}" "${author_id}" > "${out_works}" 2>/dev/null || rc=$?
       fi
       ;;
     *)
       while [[ "${page}" -le "${max_p}" ]]; do
         resp="${work_dir}/oa_works_${author_id}_p${page}.json"
-        if ! naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "openalex_works" "${resp}" "" "" "${author_id}" "" "${page}" "" "${u_ua}" "${u_ck}" "${v_dir}" 2>/dev/null; then
+        naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "openalex_works" "${resp}" "" "" "${author_id}" "" "${page}" "" "${u_ua}" "${u_ck}" "${v_dir}" 2>/dev/null || rc=$?
+        if [[ "${rc}" -ne 0 ]]; then
           break
         fi
-        chunk="$(naoko_core_openalex_works_to_tsv "${resp}" "${author_id}" || true)"
+        chunk="$(naoko_core_openalex_works_to_tsv "${resp}" "${author_id}" 2>/dev/null)" || { rc=$?; break; }
         [[ -n "${chunk}" ]] || break
         printf '%s\n' "${chunk}" >> "${out_works}"
         cnt="$(printf '%s\n' "${chunk}" | wc -l | tr -d '[:space:]')"
@@ -231,6 +233,10 @@ naoko_fetch_works_for_author() {
       done
       ;;
   esac
+  if [[ "${rc}" -ne 0 ]]; then
+    : > "${out_works}"
+    return 1
+  fi
   return 0
 }
 
@@ -345,7 +351,10 @@ naoko_assemble_live_batch() {
     idx=$((idx + 1))
     local aid="" eline="" base15="" raw_w="${work_dir}/raw_works_${idx}.tsv" split_list="" sp_f="" sub_i=0 n_sp=0
     aid="$(printf '%s\n' "${line}" | cut -f1)"
-    naoko_fetch_works_for_author "${work_dir}" "${aid}" "${raw_w}" "${u_ua}" "${u_ck}" "${v_dir}"
+    if ! naoko_fetch_works_for_author "${work_dir}" "${aid}" "${raw_w}" "${u_ua}" "${u_ck}" "${v_dir}"; then
+      naoko_core_log_err "Retrieval failed while fetching works for candidate: ${aid}"
+      return 1
+    fi
     if [[ -n "${enr_tsv}" ]]; then
       eline="$(_NK_ID="${aid}" _NK_IDX="${idx}" LC_ALL=C awk -F '\t' '
         $1 == ENVIRON["_NK_ID"] { print; found=1; exit 0 }
