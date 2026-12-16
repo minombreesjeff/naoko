@@ -151,7 +151,7 @@ Already downloaded her Google Scholar CSV, Scopus export, Excel `.xlsx` workbook
 
 ### 1.7. Opt-In Browser Engines & Hardened `0600` Cookie/UA Vault
 
-When APIs come up short, `naoko` can fall back to keyless HTML search (`duckduckgo_html`, `google_scholar_profiles`). Live browser profile directories (`~/.mozilla`, `~/Library/Safari`, Chrome/Keychain stores) are **hard-blocked** for security; instead, use an exported Netscape cookie file or a `0600` per-host session vault:
+When APIs come up short, `naoko` can fall back to keyless HTML search (`duckduckgo_html`, `google_scholar_profiles`). Arbitrary paths inside live browser profile directories (`~/.mozilla`, `~/Library/Safari`, Chrome/Keychain stores) remain **hard-blocked** across `--cookie-file` and `--session-dir`; use an exported Netscape cookie file, a `0600` per-host session vault, or the explicit read-only `--from-browser <id>` importer:
 
 ```bash
 # Print the built-in safe cookie/UA setup guide
@@ -245,7 +245,7 @@ Discipline  : Quantum Computing and Quantum Information (quantum_science_technol
   - **Linux:** Debian (`mawk` default), Slackware (`gawk` default), and any standard POSIX userland.
 - **Filesystems:** Verified on both case-insensitive and case-sensitive **APFS** and **HFS+**, as well as `ufs`, `ffs`, `zfs`, and `ext4`. All filenames are 7-bit lowercase ASCII `snake_case`.
 - **Base Utilities Used:** `awk` (BSD `bwk/nawk`, `mawk`, `gawk`), `sed` (POSIX BRE), `curl`, `tr`, `cut`, `sort`, `wc`, `od`, `mktemp`, `readlink`, optional `unzip` (only for `.xlsx`/`.ods` ingestion), and any one of `sha256sum`, `shasum`, `sha256`, `cksum -a sha256`, or `openssl`.
-- **Optional (Chrome-family live-cookie decryption only):** `security` (macOS built-in) or `secret-tool` (libsecret), capability-probed at runtime with a public-constant fallback. `sqlite3` is never required — live cookie databases are parsed by a pure-`awk` SQLite B-tree reader.
+- **Optional (Chrome-family OS keyring lookup only):** `security` (macOS built-in) or `secret-tool` (libsecret), capability-probed at runtime with a public-constant fallback. Neither `sqlite3` nor `openssl` is required for `--from-browser` — SQLite B-trees, PBKDF2-HMAC-SHA1 (`1` & `1003` iterations), AES-128-CBC, and Chromium `v24+` 32-byte domain-hash stripping all run in pure POSIX `awk` memory.
 
 ---
 
@@ -423,7 +423,7 @@ Because `Sinatra Eq. S38` assumes all `N` papers have matured for a full decade,
 
 1. **Momentum Publication Rate (`lambda_proj`):** Inspired by non-linear gradient-boosted feature importances in Weihs and Etzioni (*ACM/IEEE JCDL*, 2017), future annual output blends recent 3-year velocity (`0.58`), full-career velocity (`0.27`), and field mid-career baseline (`0.15`), with a flagship-venue impact shift (`+0.45 * flagship_share`, capped at `+0.22` log-units) and an emeritus hazard decay `exp(-(y - 32) / 18)` past career year `32`.
 2. **Existing & Future Paper Draws:** Mature papers sample latent `c10` from their conjugate `Gamma(alpha_0 + c_obs, beta_0 + f_now)` posterior and accrue `Poisson(c10 * (f_fut - f_now))` additional citations; future papers in each year `t in [1..T]` draw `Poisson(lambda_draw)` counts, log-normal `c10` potentials, and age-discounted `Poisson(c10 * f(T - t + 0.5))` citations.
-3. **Rank-Order Extraction:** Every simulated career sorts its full paper vector to record exact `h`, `g` (largest `g` whose top `g` papers sum to `>= g^2`), `i10`, total citations `C`, and paper count `N`.
+3. **Rank-Order Extraction:** Every simulated career evaluates its full paper vector via an exact `O(N)` bounded-histogram rank-order solver to record `h`, `g` (largest `g` whose top `g` papers sum to `>= g^2`), `i10`, total citations `C`, and paper count `N`.
 
 ### 6.3. Continuous-Horizon Field-Scaled Acuna Regression & Ensemble Consensus
 
@@ -522,7 +522,7 @@ Because `>95%` of within-PhD output variance is non-cognitive, `naoko` simultane
 9. **`lib/tabular.sh` (Spreadsheet & Bibliographic Processor):** Magic-byte and header detector + parsers for RFC 4180 CSV/TSV, Excel `.xlsx` (`sharedStrings.xml` + `inlineStr`), LibreOffice `.ods`, SpreadsheetML `.xml` (with zip-bomb ratio and anti-XXE `<!ENTITY` guards), BibTeX `.bib`, and RIS `.ris`, paired with a formula-injection-guarded report exporter (`csv`, `tsv`, `xml`, `json`).
 10. **`lib/models.sh` (Disambiguation, Scientometric & Psychometric Engine):** Pure deterministic domain core implementing hybrid ASJC/venue field resolution, Shannon-entropy + Jaccard chimera splitting, Empirical-Bayes $Q$-Monte Carlo + Field-Acuna ensemble projection, whole-field log-Gaussian and peer-cohort Gaussian placement, and the 3-Gate Bayesian synthetic IQ + Shockley execution heuristic.
 11. **`lib/session.sh` (Hardened Session & `0600` Cookie Vault Manager):** Enforces case-insensitive blocking of live browser profiles and credential stores, cross-OS owner-only (`0600`) permission checks, RFC 6265 / Netscape 7-column cookie host/path/expiry pinning (`#HttpOnly_` aware), and CRLF-proof `curl` config quoting.
-12. **`lib/cookies_live.sh` (Opt-In Live Browser Cookie Import):** Default-deny, read-only importer reachable only through `--from-browser`. Ships a pure-POSIX-`awk` SQLite 3 B-tree reader (`moz_cookies` for Firefox/LibreWolf/Waterfox, `cookies` for Chrome/Chromium/Brave/Edge/Vivaldi/Opera), a `Cookies.binarycookies` binary parser for Safari, and a Netscape-jar passthrough for `lynx`; Chrome-family `v10`/`v11` values decrypt locally via PBKDF2-HMAC-SHA1 + AES-128-CBC (`openssl`; `v20` App-Bound refused), and every row lands in the same `0600` host-pinned scratch jar as `--cookie-file`. Nothing is ever written back to a browser profile.
+12. **`lib/cookies_live.sh` (Opt-In Live Browser Cookie Import):** Default-deny, read-only multi-profile importer reachable only through `--from-browser`. Ships an `O(N)` page-chunked pure-POSIX-`awk` SQLite 3 B-tree reader (`moz_cookies` for Firefox/LibreWolf/Waterfox, `cookies` + `meta` for Chrome/Chromium/Brave/Edge/Vivaldi/Opera), a signed Mac-epoch `Cookies.binarycookies` binary parser for Safari, and a `#HttpOnly_`-aware Netscape-jar passthrough for `lynx`; Chrome-family `v10`/`v11` values decrypt in pure `awk` memory via PBKDF2-HMAC-SHA1 (`1003` iterations on macOS, `1` on Linux/BSD) + AES-128-CBC + Chromium `v24+` 32-byte `SHA-256` prefix stripping (zero `argv` or temp-file key exposure; `v20` App-Bound refused), and every row lands in the same `0600` host-pinned scratch jar as `--cookie-file`. Nothing is ever written back to a browser profile.
 
 ---
 
