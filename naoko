@@ -489,6 +489,9 @@ naoko_run_pipeline() {
     manifest="$(naoko_build_file_batch "${work_dir}" "${from_file}" "${name_q}" "${orcid_q}" "${aff_q}" \
       "${cc_q}" "${fld_q}" "${deg_q}" "${pdoc_q}" "${hon_q}" "${py_q}" "${brd_q}" "${gr_q}" "${cur_yr}" "${user_seed}" "${max_k}")" || return "${NAOKO_EXIT_RUNTIME}"
   else
+    if [[ -n "${u_ck}" && "${browser_on}" != "1" && "${quiet}" != "1" ]]; then
+      naoko_core_log_warn "Cookies loaded without --enable-browser-engines; keyless HTML engines remain disabled."
+    fi
     [[ "${quiet}" == "1" ]] || naoko_core_log_info "Querying bibliometric engines (max_candidates=${max_k})..."
     local disc_rc=0
     stubs_tsv="$(naoko_discover_stubs "${work_dir}" "${name_q}" "${orcid_q}" "${oa_q}" "${aff_q}" "${cc_q}" "${max_k}" "${browser_on}" "${u_ua}" "${u_ck}" "${v_dir}")" || disc_rc=$?
@@ -521,7 +524,7 @@ naoko_run_pipeline() {
 naoko_main() {
   local name_q="" orcid_q="" oa_q="" aff_q="" cc_q="" fld_q="auto" fmt="text" quiet="0" pos_name="" from_file=""
   local save_snap="" from_snap="" deg_q="" pdoc_q="" hon_q="" py_q="" brd_q="" gr_q="" years_t="10" max_k="5" mc_runs="3000" user_seed="" forced_eng="" no_llm="0" browser_on="0"
-  local u_ua="" u_ck="" v_dir="${XDG_CONFIG_HOME:-${HOME:-}/.config}/naoko/sessions" from_browser=""
+  local u_ua="" u_ck="" v_dir="${XDG_CONFIG_HOME:-${HOME:-}/.config}/naoko/sessions" from_browser="" ck_rc=0
   while [[ $# -gt 0 ]]; do
     case "$1" in
       -h|--help)        naoko_usage; return "${NAOKO_EXIT_OK}" ;;
@@ -571,7 +574,7 @@ naoko_main() {
   fi
   _NAOKO_RUNTIME_TMPDIR="$(naoko_core_mktemp_dir)" || return "${NAOKO_EXIT_RUNTIME}"
   if [[ -n "${from_browser}" ]]; then
-    u_ck="$(naoko_cook_wire "${from_browser}" "${_NAOKO_RUNTIME_TMPDIR}" "${quiet}" "${u_ck}")" || return $?
+    u_ck="$(naoko_cook_wire "${from_browser}" "${_NAOKO_RUNTIME_TMPDIR}" "${quiet}" "${u_ck}")" || { ck_rc=$?; return "${ck_rc}"; }
   fi
   naoko_run_pipeline "${_NAOKO_RUNTIME_TMPDIR}" "${from_snap}" "${from_file}" "${save_snap}" "${no_llm}" \
     "${forced_eng}" "${name_q}" "${orcid_q}" "${oa_q}" "${aff_q}" "${cc_q}" "${fld_q}" \

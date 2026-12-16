@@ -9,8 +9,9 @@
 # rows land in a 0600 scratch Netscape jar that the standard session host-pinning layer
 # (lib/session.sh) consumes; the jar dies with the EXIT INT TERM trap.
 # Supported ids: safari chrome chromium brave edge vivaldi opera firefox librewolf waterfox lynx
-# Chrome-family v10/v11 cookie values are decrypted locally (PBKDF2-HMAC-SHA1 + AES-128-CBC
-# via openssl, key material never printed or logged); v20 App-Bound is refused with a warning.
+# Chrome-family v10/v11 cookie values are decrypted locally in pure POSIX awk memory
+# (PBKDF2-HMAC-SHA1 + AES-128-CBC + Chromium v24 32-byte domain-hash strip; zero argv or
+# temp-file key exposure); v20 App-Bound is refused with a warning.
 # Keep only function and readonly constant definitions here (zero top-level execution).
 
 [[ -n "${_NAOKO_COOKIES_LIVE_SH_LOADED:-}" ]] && return 0
@@ -481,29 +482,279 @@ END {
 }
 '
 
-# PBKDF2-HMAC-SHA1 key blocks for the Linux/Chrome derivation path: 64-byte key block XOR 0x36 (ipad)
-# and XOR 0x5c (opad). Pure POSIX awk with a manual 8-bit XOR (zero bitwise extensions, mawk-safe).
-readonly _NAOKO_COOK_AWK_HMAC_KEY='
-function _ck_bx(a, b,   r, f, i) {
-  r = 0
-  for (i = 0; i < 8; i++) {
-    f = 2 ^ i
-    if (int(a / f) % 2 != int(b / f) % 2) { r += f }
+# Pure POSIX awk PBKDF2-HMAC-SHA1 (dkLen = 16 bytes, 1..20000 iterations, RFC 2104 >64B key hash).
+# Zero bitwise awk extensions (BSD bwk/nawk, Debian mawk, GNU gawk safe); secrets via ENVIRON only.
+readonly _NAOKO_COOK_AWK_PBKDF2='
+function _cp_init(   a, b, r, ra, ro, x, y, f, i) {
+  P2[0] = 1
+  for (i = 1; i <= 32; i++) { P2[i] = P2[i - 1] * 2 }
+  for (i = 0; i <= 255; i++) { ORD[sprintf("%c", i)] = i }
+  for (a = 0; a < 16; a++) {
+    for (b = 0; b < 16; b++) {
+      r = 0; ra = 0; ro = 0; x = a; y = b; f = 1
+      for (i = 0; i < 4; i++) {
+        if ((x % 2) != (y % 2)) { r += f }
+        if ((x % 2) == 1 && (y % 2) == 1) { ra += f }
+        if ((x % 2) == 1 || (y % 2) == 1) { ro += f }
+        x = int(x / 2); y = int(y / 2); f *= 2
+      }
+      NX[a * 16 + b] = r; NA[a * 16 + b] = ra; NO[a * 16 + b] = ro
+    }
   }
-  return r
+  for (a = 0; a < 256; a++) {
+    for (b = 0; b < 256; b++) {
+      BX[a * 256 + b] = NX[int(a / 16) * 16 + int(b / 16)] * 16 + NX[(a % 16) * 16 + (b % 16)]
+      BA[a * 256 + b] = NA[int(a / 16) * 16 + int(b / 16)] * 16 + NA[(a % 16) * 16 + (b % 16)]
+      BO[a * 256 + b] = NO[int(a / 16) * 16 + int(b / 16)] * 16 + NO[(a % 16) * 16 + (b % 16)]
+    }
+  }
+}
+function _cp_xor32(x, y,   x0, x1, x2, x3, y0, y1, y2, y3) {
+  x0 = x % 256; x = int(x / 256); x1 = x % 256; x = int(x / 256); x2 = x % 256; x3 = int(x / 256)
+  y0 = y % 256; y = int(y / 256); y1 = y % 256; y = int(y / 256); y2 = y % 256; y3 = int(y / 256)
+  return ((BX[x3 * 256 + y3] * 256 + BX[x2 * 256 + y2]) * 256 + BX[x1 * 256 + y1]) * 256 + BX[x0 * 256 + y0]
+}
+function _cp_and32(x, y,   x0, x1, x2, x3, y0, y1, y2, y3) {
+  x0 = x % 256; x = int(x / 256); x1 = x % 256; x = int(x / 256); x2 = x % 256; x3 = int(x / 256)
+  y0 = y % 256; y = int(y / 256); y1 = y % 256; y = int(y / 256); y2 = y % 256; y3 = int(y / 256)
+  return ((BA[x3 * 256 + y3] * 256 + BA[x2 * 256 + y2]) * 256 + BA[x1 * 256 + y1]) * 256 + BA[x0 * 256 + y0]
+}
+function _cp_or32(x, y,   x0, x1, x2, x3, y0, y1, y2, y3) {
+  x0 = x % 256; x = int(x / 256); x1 = x % 256; x = int(x / 256); x2 = x % 256; x3 = int(x / 256)
+  y0 = y % 256; y = int(y / 256); y1 = y % 256; y = int(y / 256); y2 = y % 256; y3 = int(y / 256)
+  return ((BO[x3 * 256 + y3] * 256 + BO[x2 * 256 + y2]) * 256 + BO[x1 * 256 + y1]) * 256 + BO[x0 * 256 + y0]
+}
+function _cp_rotl(x, k,   d, hi) {
+  d = P2[32 - k]; hi = int(x / d)
+  return (x - hi * d) * P2[k] + hi
+}
+function _cp_sha1_blk(H, B, off,   t, a, b, c, d, e, f, k, tmp, W) {
+  for (t = 0; t < 16; t++) {
+    W[t] = ((B[off + 4 * t] * 256 + B[off + 4 * t + 1]) * 256 + B[off + 4 * t + 2]) * 256 + B[off + 4 * t + 3]
+  }
+  for (t = 16; t < 80; t++) {
+    W[t] = _cp_rotl(_cp_xor32(_cp_xor32(W[t - 3], W[t - 8]), _cp_xor32(W[t - 14], W[t - 16])), 1)
+  }
+  a = H[0]; b = H[1]; c = H[2]; d = H[3]; e = H[4]
+  for (t = 0; t < 80; t++) {
+    if (t < 20)      { f = _cp_xor32(d, _cp_and32(b, _cp_xor32(c, d))); k = 1518500249 }
+    else if (t < 40) { f = _cp_xor32(_cp_xor32(b, c), d); k = 1859775393 }
+    else if (t < 60) { f = _cp_or32(_cp_and32(b, c), _cp_and32(d, _cp_xor32(b, c))); k = 2400959708 }
+    else             { f = _cp_xor32(_cp_xor32(b, c), d); k = 3395469782 }
+    tmp = (_cp_rotl(a, 5) + f + e + k + W[t]) % 4294967296
+    e = d; d = c; c = _cp_rotl(b, 30); b = a; a = tmp
+  }
+  H[0] = (H[0] + a) % 4294967296; H[1] = (H[1] + b) % 4294967296
+  H[2] = (H[2] + c) % 4294967296; H[3] = (H[3] + d) % 4294967296
+  H[4] = (H[4] + e) % 4294967296
+}
+function _cp_sha1_fin(IN, nlen, OUT20, pre_bits, H_IN,   tot, i, bit_len, H, M, w) {
+  for (i = 0; i < 5; i++) { H[i] = H_IN[i] }
+  for (i = 0; i < nlen; i++) { M[i] = IN[i] }
+  M[nlen] = 128; tot = nlen + 1
+  while ((tot % 64) != 56) { M[tot++] = 0 }
+  bit_len = pre_bits + nlen * 8
+  for (i = 7; i >= 0; i--) { M[tot + i] = bit_len % 256; bit_len = int(bit_len / 256) }
+  tot += 8
+  for (i = 0; i < tot; i += 64) { _cp_sha1_blk(H, M, i) }
+  for (i = 0; i < 5; i++) {
+    w = H[i]
+    OUT20[4 * i + 3] = w % 256; w = int(w / 256)
+    OUT20[4 * i + 2] = w % 256; w = int(w / 256)
+    OUT20[4 * i + 1] = w % 256; OUT20[4 * i] = int(w / 256)
+  }
 }
 BEGIN {
-  for (i = 1; i <= 255; i++) { ord[sprintf("%c", i)] = i }
-  pw = ENVIRON["_NCK_PW"]; n = length(pw)
-  ip = ""; op = ""
-  for (i = 0; i < 64; i++) {
-    c = 0
-    if (i < n) { ch = substr(pw, i + 1, 1); if (ch in ord) { c = ord[ch] } }
-    ip = ip sprintf("\\0%03o", _ck_bx(c, 54))
-    op = op sprintf("\\0%03o", _ck_bx(c, 92))
+  _cp_init()
+  pw = ENVIRON["_NCK_PW"]; salt = ENVIRON["_NCK_SALT"]
+  it = iters + 0
+  if (it < 1 || it > 20000) { exit 2 }
+  H0[0] = 1732584193; H0[1] = 4023233417; H0[2] = 2562383102; H0[3] = 271733878; H0[4] = 3285377520
+  n = length(pw)
+  if (n > 64) {
+    for (i = 0; i < n; i++) { MSG[i] = ORD[substr(pw, i + 1, 1)] + 0 }
+    _cp_sha1_fin(MSG, n, KB, 0, H0)
+    for (i = 20; i < 64; i++) { KB[i] = 0 }
+  } else {
+    for (i = 0; i < 64; i++) { KB[i] = (i < n) ? (ORD[substr(pw, i + 1, 1)] + 0) : 0 }
   }
-  printf "%s", ip > f1
-  printf "%s", op > f2
+  for (i = 0; i < 64; i++) { IP[i] = BX[KB[i] * 256 + 54]; OP[i] = BX[KB[i] * 256 + 92] }
+  for (i = 0; i < 5; i++) { HI[i] = H0[i]; HO[i] = H0[i] }
+  _cp_sha1_blk(HI, IP, 0); _cp_sha1_blk(HO, OP, 0)
+  sn = length(salt)
+  for (i = 0; i < sn; i++) { MSG[i] = ORD[substr(salt, i + 1, 1)] + 0 }
+  MSG[sn] = 0; MSG[sn + 1] = 0; MSG[sn + 2] = 0; MSG[sn + 3] = 1
+  _cp_sha1_fin(MSG, sn + 4, U, 512, HI)
+  _cp_sha1_fin(U, 20, U, 512, HO)
+  for (i = 0; i < 16; i++) { T[i] = U[i] }
+  for (n = 2; n <= it; n++) {
+    _cp_sha1_fin(U, 20, U, 512, HI)
+    _cp_sha1_fin(U, 20, U, 512, HO)
+    for (i = 0; i < 16; i++) { T[i] = BX[T[i] * 256 + U[i]] }
+  }
+  for (i = 0; i < 16; i++) { printf "%02x", T[i] }
+}
+'
+
+# Pure POSIX awk algebraic GF(2^8) AES-128-CBC decryptor (IV = 16 ASCII spaces 0x20, PKCS#7 verified).
+# Supports batch 8-col Chrome TSV mode and single-blob mode, primary->peanuts key fallback, and
+# Chromium DB meta.version >= 24 32-byte SHA-256(host_key) domain-binding prefix stripping.
+readonly _NAOKO_COOK_AWK_AES_CBC='
+function _ca_init(   a, b, r, x, y, f, i, p, xt, inv, s) {
+  for (a = 0; a < 16; a++) {
+    for (b = 0; b < 16; b++) {
+      r = 0; x = a; y = b; f = 1
+      for (i = 0; i < 4; i++) {
+        if ((x % 2) != (y % 2)) { r += f }
+        x = int(x / 2); y = int(y / 2); f *= 2
+      }
+      NX[a * 16 + b] = r
+    }
+  }
+  for (a = 0; a < 256; a++) {
+    for (b = 0; b < 256; b++) {
+      BX[a * 256 + b] = NX[int(a / 16) * 16 + int(b / 16)] * 16 + NX[(a % 16) * 16 + (b % 16)]
+    }
+  }
+  p = 1
+  for (i = 0; i < 255; i++) {
+    EXP[i] = p; LOG[p] = i
+    xt = (p * 2) % 256; if (p >= 128) { xt = BX[xt * 256 + 27] }
+    p = BX[p * 256 + xt]
+  }
+  SBOX[0] = 99; ISBOX[99] = 0
+  for (x = 1; x < 256; x++) {
+    inv = EXP[(255 - LOG[x]) % 255]
+    s = inv; r = inv
+    for (i = 0; i < 4; i++) {
+      r = ((r * 2) % 256) + int(r / 128)
+      s = BX[s * 256 + r]
+    }
+    s = BX[s * 256 + 99]
+    SBOX[x] = s; ISBOX[s] = x
+  }
+  GM9[0] = 0; GM11[0] = 0; GM13[0] = 0; GM14[0] = 0
+  for (x = 1; x < 256; x++) {
+    GM9[x]  = EXP[(LOG[x] + LOG[9])  % 255]
+    GM11[x] = EXP[(LOG[x] + LOG[11]) % 255]
+    GM13[x] = EXP[(LOG[x] + LOG[13]) % 255]
+    GM14[x] = EXP[(LOG[x] + LOG[14]) % 255]
+  }
+  RCON[1]=1; RCON[2]=2; RCON[3]=4; RCON[4]=8; RCON[5]=16; RCON[6]=32; RCON[7]=64; RCON[8]=128; RCON[9]=27; RCON[10]=54
+}
+function _ca_hd(h) {
+  return (index("0123456789abcdef", substr(h, 1, 1)) - 1) * 16 + (index("0123456789abcdef", substr(h, 2, 1)) - 1)
+}
+function _ca_expand_key(khex, RK,   i, r, t0, t1, t2, t3, base) {
+  if (length(khex) != 32 || khex !~ /^[0-9a-f]+$/) { return 0 }
+  for (i = 0; i < 16; i++) { RK[i] = _ca_hd(substr(khex, 2 * i + 1, 2)) }
+  for (i = 4; i < 44; i++) {
+    base = (i - 1) * 4
+    t0 = RK[base]; t1 = RK[base + 1]; t2 = RK[base + 2]; t3 = RK[base + 3]
+    if ((i % 4) == 0) {
+      r = t0
+      t0 = BX[SBOX[t1] * 256 + RCON[int(i / 4)]]
+      t1 = SBOX[t2]; t2 = SBOX[t3]; t3 = SBOX[r]
+    }
+    base = (i - 4) * 4
+    RK[i * 4]     = BX[RK[base]     * 256 + t0]
+    RK[i * 4 + 1] = BX[RK[base + 1] * 256 + t1]
+    RK[i * 4 + 2] = BX[RK[base + 2] * 256 + t2]
+    RK[i * 4 + 3] = BX[RK[base + 3] * 256 + t3]
+  }
+  return 1
+}
+function _ca_inv_shift_sub(S,   t) {
+  t = S[13]; S[13] = S[9]; S[9] = S[5]; S[5] = S[1]; S[1] = t
+  t = S[2];  S[2] = S[10]; S[10] = t; t = S[6]; S[6] = S[14]; S[14] = t
+  t = S[3];  S[3] = S[7];  S[7] = S[11]; S[11] = S[15]; S[15] = t
+  for (t = 0; t < 16; t++) { S[t] = ISBOX[S[t]] }
+}
+function _ca_cbc_dec(body, RK, strip_n,   nb, blk, i, rnd, ro, c, a0, a1, a2, a3, PREV, C, S, P, plen, pad, st, out) {
+  nb = int(length(body) / 2)
+  if (nb < 16 || (nb % 16) != 0 || body !~ /^[0-9a-f]+$/) { _CA_OK = 0; return "" }
+  for (i = 0; i < 16; i++) { PREV[i] = 32 }
+  plen = 0
+  for (blk = 0; blk < nb; blk += 16) {
+    for (i = 0; i < 16; i++) {
+      C[i] = _ca_hd(substr(body, 2 * (blk + i) + 1, 2))
+      S[i] = BX[C[i] * 256 + RK[160 + i]]
+    }
+    for (rnd = 9; rnd >= 1; rnd--) {
+      _ca_inv_shift_sub(S)
+      ro = rnd * 16
+      for (i = 0; i < 16; i++) { S[i] = BX[S[i] * 256 + RK[ro + i]] }
+      for (c = 0; c < 16; c += 4) {
+        a0 = S[c]; a1 = S[c + 1]; a2 = S[c + 2]; a3 = S[c + 3]
+        S[c]     = BX[BX[GM14[a0] * 256 + GM11[a1]] * 256 + BX[GM13[a2] * 256 + GM9[a3]]]
+        S[c + 1] = BX[BX[GM9[a0]  * 256 + GM14[a1]] * 256 + BX[GM11[a2] * 256 + GM13[a3]]]
+        S[c + 2] = BX[BX[GM13[a0] * 256 + GM9[a1]]  * 256 + BX[GM14[a2] * 256 + GM11[a3]]]
+        S[c + 3] = BX[BX[GM11[a0] * 256 + GM13[a1]] * 256 + BX[GM9[a2]  * 256 + GM14[a3]]]
+      }
+    }
+    _ca_inv_shift_sub(S)
+    for (i = 0; i < 16; i++) {
+      P[plen++] = BX[BX[S[i] * 256 + RK[i]] * 256 + PREV[i]]
+      PREV[i] = C[i]
+    }
+  }
+  pad = P[plen - 1]
+  if (pad < 1 || pad > 16 || pad > plen) { _CA_OK = 0; return "" }
+  for (i = plen - pad; i < plen; i++) {
+    if (P[i] != pad) { _CA_OK = 0; return "" }
+  }
+  plen -= pad
+  st = (strip_n > 0 && plen >= strip_n) ? strip_n : 0
+  out = ""
+  for (i = st; i < plen; i++) {
+    if (P[i] >= 32 && P[i] != 127) { out = out sprintf("%c", P[i]) }
+  }
+  _CA_OK = 1
+  return out
+}
+function _ca_dec_blob(hx,   ver, body, pt) {
+  _CA_OK = 0; _CA_V20 = 0
+  if (length(hx) < 38 || length(hx) > 65536 || (length(hx) % 2) != 0) { return "" }
+  ver = substr(hx, 1, 6)
+  if (ver == "763230") { _CA_V20 = 1; return "" }
+  if (ver != "763130" && ver != "763131") { return "" }
+  body = substr(hx, 7)
+  if (HAS_K1) { pt = _ca_cbc_dec(body, RK1, STRIP_N) }
+  if (!_CA_OK && HAS_K2) { pt = _ca_cbc_dec(body, RK2, STRIP_N) }
+  return _CA_OK ? pt : ""
+}
+BEGIN {
+  FS = "\t"
+  _ca_init()
+  k1 = tolower(ENVIRON["_NCK_K1"]); k2 = tolower(ENVIRON["_NCK_K2"])
+  HAS_K1 = _ca_expand_key(k1, RK1)
+  HAS_K2 = (k2 != "" && k2 != k1) ? _ca_expand_key(k2, RK2) : 0
+  STRIP_N = ((db_ver + 0) >= 24) ? 32 : 0
+  SAW_V20 = 0
+  if (mode == "single") {
+    res = _ca_dec_blob(tolower(ENVIRON["_NCK_HEXBLOB"]))
+    if (_CA_V20) { exit_c = 8; exit 8 }
+    if (!_CA_OK) { exit_c = 1; exit 1 }
+    printf "%s", res
+    exit 0
+  }
+}
+mode == "batch" {
+  dom = $1; fl = $2; pa = $3; sec = $4; exv = $5; nm = $6; val = $7; enc = tolower($8)
+  if (dom == "" && nm == "") { next }
+  if (enc != "") {
+    val = _ca_dec_blob(enc)
+    if (_CA_V20) { SAW_V20 = 1 }
+    if (!_CA_OK) { next }
+  }
+  printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", dom, fl, pa, sec, exv, nm, val
+}
+END {
+  if (exit_c != 0) { exit exit_c }
+  if (mode == "batch" && SAW_V20 && v20_f != "") {
+    print "1" > v20_f
+    close(v20_f)
+  }
 }
 '
 
@@ -533,33 +784,24 @@ naoko_cook_hex_to_file() {
   return 0
 }
 
-# Single-iteration PBKDF2-HMAC-SHA1 via two openssl dgst calls over 0600 temp files:
-# key never touches argv (asuka S4). Args: password, salt. Prints first 16 bytes as 32 hex chars.
+# Pure-awk in-memory PBKDF2-HMAC-SHA1: secrets never touch argv or temp files (asuka S4).
+# Args: password, [salt="saltysalt"], [iterations=1]. Prints first 16 bytes as 32 lowercase hex chars.
 naoko_cook_pbkdf2_sha1_16() {
-  local pw="$1" msghex="73616c747973616c7400000001"
-  command -v openssl >/dev/null 2>&1 || { printf 'ERR\tENOSYS\topenssl_missing\n' >&2; return 1; }
-  local td="" inner_hex="" outer_hex=""
-  td="$(naoko_core_mktemp_dir)" || return 1
-  _NCK_PW="${pw}" LC_ALL=C awk -v f1="${td}/ipad.esc" -v f2="${td}/opad.esc" \
-    "${_NAOKO_COOK_AWK_HMAC_KEY}" </dev/null || { naoko_core_cleanup_dir "${td}"; return 1; }
-  printf '%b' "$(cat "${td}/ipad.esc")" > "${td}/ipad.bin" 2>/dev/null || { naoko_core_cleanup_dir "${td}"; return 1; }
-  printf '%b' "$(cat "${td}/opad.esc")" > "${td}/opad.bin" 2>/dev/null || { naoko_core_cleanup_dir "${td}"; return 1; }
-  naoko_cook_hex_to_file "${msghex}" "${td}/msg.bin" || { naoko_core_cleanup_dir "${td}"; return 1; }
-  inner_hex="$(cat "${td}/ipad.bin" "${td}/msg.bin" | LC_ALL=C openssl dgst -sha1 2>/dev/null | LC_ALL=C awk '{print $NF}')" || {
-    naoko_core_cleanup_dir "${td}"; return 1
+  local pw="${1:-}" salt="${2:-saltysalt}" iters="${3:-1}" out=""
+  case "${iters}" in ''|*[!0-9]*) return 1 ;; esac
+  [[ "${iters}" -ge 1 && "${iters}" -le 20000 ]] || return 1
+  out="$(_NCK_PW="${pw}" _NCK_SALT="${salt}" LC_ALL=C awk -v iters="${iters}" \
+    "${_NAOKO_COOK_AWK_PBKDF2}" </dev/null)" || {
+    printf 'ERR\tEDECRYPT\tpbkdf2_failed\n' >&2
+    return 1
   }
-  naoko_cook_hex_to_file "${inner_hex}" "${td}/inner.bin" || { naoko_core_cleanup_dir "${td}"; return 1; }
-  outer_hex="$(cat "${td}/opad.bin" "${td}/inner.bin" | LC_ALL=C openssl dgst -sha1 2>/dev/null | LC_ALL=C awk '{print $NF}')" || {
-    naoko_core_cleanup_dir "${td}"; return 1
-  }
-  naoko_core_cleanup_dir "${td}"
-  case "${outer_hex}" in ''|*[!0-9a-f]*) printf 'ERR\tEDECRYPT\tpbkdf2_failed\n' >&2; return 1 ;; esac
-  [[ "${#outer_hex}" -ge 32 ]] || { printf 'ERR\tEDECRYPT\tpbkdf2_failed\n' >&2; return 1; }
-  printf '%s' "$(printf '%s' "${outer_hex}" | LC_ALL=C cut -c1-32)"
+  case "${out}" in ''|*[!0-9a-f]*) printf 'ERR\tEDECRYPT\tpbkdf2_failed\n' >&2; return 1 ;; esac
+  [[ "${#out}" -eq 32 ]] || { printf 'ERR\tEDECRYPT\tpbkdf2_failed\n' >&2; return 1; }
+  printf '%s' "${out}"
 }
 
 naoko_cook_chrome_key() {
-  local browser="$1" svc="" app="" pw="" hex=""
+  local browser="$1" svc="" app="" pw="" hex="" os_s=""
   case "${browser}" in
     chrome)   svc="Chrome Safe Storage"; app="chrome" ;;
     chromium) svc="Chromium Safe Storage"; app="chromium" ;;
@@ -569,48 +811,53 @@ naoko_cook_chrome_key() {
     opera)    svc="Opera Safe Storage"; app="opera" ;;
     *) return 1 ;;
   esac
-  if [[ "$(LC_ALL=C uname -s 2>/dev/null)" == "Darwin" ]]; then
+  os_s="${NAOKO_COOK_OS_OVERRIDE:-$(LC_ALL=C uname -s 2>/dev/null || true)}"
+  if [[ "${os_s}" == "Darwin" ]]; then
     if command -v security >/dev/null 2>&1; then
       pw="$(security find-generic-password -w -s "${svc}" 2>/dev/null || true)"
       if [[ -n "${pw}" ]]; then
-        hex="$(printf '%s' "${pw}" | LC_ALL=C od -An -tx1 | LC_ALL=C tr -d '[:space:]')"
+        hex="$(naoko_cook_pbkdf2_sha1_16 "${pw}" "saltysalt" 1003 2>/dev/null || true)"
       fi
     fi
-  else
-    if command -v secret-tool >/dev/null 2>&1; then
-      pw="$(secret-tool lookup application "${app}" 2>/dev/null || true)"
-      if [[ -n "${pw}" ]]; then
-        hex="$(naoko_cook_pbkdf2_sha1_16 "${pw}" "saltysalt" 2>/dev/null || true)"
-      fi
+  elif command -v secret-tool >/dev/null 2>&1; then
+    pw="$(secret-tool lookup application "${app}" 2>/dev/null || true)"
+    if [[ -n "${pw}" ]]; then
+      hex="$(naoko_cook_pbkdf2_sha1_16 "${pw}" "saltysalt" 1 2>/dev/null || true)"
     fi
-    [[ -n "${hex}" ]] || hex="$(naoko_cook_pbkdf2_sha1_16 "peanuts" "saltysalt" 2>/dev/null)" || return 1
   fi
-  [[ -n "${hex}" ]] || hex="$(naoko_cook_pbkdf2_sha1_16 "peanuts" "saltysalt" 2>/dev/null)" || return 1
+  [[ -n "${hex}" ]] || hex="$(naoko_cook_pbkdf2_sha1_16 "peanuts" "saltysalt" 1)" || return 1
   [[ "${#hex}" -eq 32 ]] || { printf 'ERR\tEDECRYPT\tbad_key_length\n' >&2; return 1; }
   printf '%s' "${hex}"
 }
 
 naoko_cook_decrypt_blob() {
-  local hex="$1" key_hex="$2" ver="" body="" tmpf="" out=""
+  local hex="${1:-}" key_hex="${2:-}" db_ver="${3:-0}" out="" rc=0
   [[ "${#hex}" -ge 16 && "${#hex}" -le 65536 && $((${#hex} % 2)) -eq 0 ]] || return 1
-  case "${hex}" in *[!0-9a-f]*) return 1 ;; esac
-  ver="$(printf '%s' "${hex}" | LC_ALL=C cut -c1-6)"
-  case "${ver}" in
-    763130|763131) ;;
-    763230) printf 'WARN\tEDECRYPT\tchrome_v20_appbound_not_supported\n' >&2; return 1 ;;
-    *) return 1 ;;
-  esac
-  body="$(printf '%s' "${hex}" | LC_ALL=C cut -c7-)"
-  [[ -n "${body}" ]] || return 1
-  command -v openssl >/dev/null 2>&1 || { printf 'ERR\tENOSYS\topenssl_missing\n' >&2; return 1; }
-  tmpf="$(umask 077 && LC_ALL=C mktemp "${TMPDIR:-/tmp}/naoko_ck.XXXXXXXXXX")" || return 1
-  if ! naoko_cook_hex_to_file "${body}" "${tmpf}"; then rm -f -- "${tmpf}"; return 1; fi
-  if ! out="$(LC_ALL=C openssl enc -d -aes-128-cbc -K "${key_hex}" -iv "${NAOKO_COOK_AES_IV_HEX}" -in "${tmpf}" 2>/dev/null | LC_ALL=C tr -d '\000-\037\177')" ; then
-    rm -f -- "${tmpf}"
+  case "${hex}" in *[!0-9a-fA-F]*) return 1 ;; esac
+  out="$(_NCK_HEXBLOB="${hex}" _NCK_K1="${key_hex}" _NCK_K2="" LC_ALL=C awk \
+    -v mode="single" -v db_ver="${db_ver}" "${_NAOKO_COOK_AWK_AES_CBC}" </dev/null)" || rc=$?
+  if [[ "${rc}" -eq 8 ]]; then
+    printf 'WARN\tEDECRYPT\tchrome_v20_appbound_not_supported\n' >&2
     return 1
   fi
-  rm -f -- "${tmpf}"
+  [[ "${rc}" -eq 0 ]] || return 1
   printf '%s' "${out}"
+}
+
+naoko_cook_chrome_db_version() {
+  local store="$1"
+  naoko_cook_dump_sqlite "${store}" "meta" 2>/dev/null | LC_ALL=C awk -F '\t' '
+    NR == 1 {
+      for (i = 1; i <= NF; i++) {
+        c = tolower($i); gsub(/^ +| +$/, "", c)
+        if (c == "key") { ik = i } else if (c == "value") { iv = i }
+      }
+      next
+    }
+    ik && iv && tolower($ik) == "version" && $iv ~ /^[0-9]+$/ {
+      print ($iv + 0); found = 1; exit 0
+    }
+    END { if (!found) { print 0 } }' || printf '0\n'
 }
 
 naoko_cook_dump_sqlite() {
@@ -820,33 +1067,30 @@ naoko_cook_extract_family() {
 
 naoko_cook_export_chrome() {
   local browser="$1" store="$2" stage="$3"
-  local raw="${stage}.raw"
+  local raw="${stage}.raw" db_ver="0"
   naoko_cook_dump_sqlite "${store}" "cookies" | LC_ALL=C awk "${_NAOKO_COOK_AWK_CH_MAP}" > "${raw}" || {
     rm -f -- "${raw}"; return 1
   }
-  naoko_cook_chrome_finalize "${raw}" "${stage}" "${browser}" || { rm -f -- "${raw}"; return 1; }
+  db_ver="$(naoko_cook_chrome_db_version "${store}")"
+  naoko_cook_chrome_finalize "${raw}" "${stage}" "${browser}" "${db_ver}" || { rm -f -- "${raw}"; return 1; }
   rm -f -- "${raw}"
   return 0
 }
 
 naoko_cook_chrome_finalize() {
-  local raw="$1" stage="$2" browser="$3"
-  local key_hex="" line="" dom="" fl="" path="" sec="" exp="" nm="" val="" enchex=""
+  local raw="$1" stage="$2" browser="$3" db_ver="${4:-0}"
+  local key_hex="" fb_hex="" v20_f="${raw}.v20" rc=0
   key_hex="$(naoko_cook_chrome_key "${browser}")" || return 1
-  : > "${stage}"
-  while IFS= read -r line || [[ -n "${line}" ]]; do
-    [[ -n "${line}" ]] || continue
-    line="${line//$'\t'/$'\037'}"
-    IFS=$'\037' read -r dom fl path sec exp nm val enchex <<EOF_ROW
-${line}
-EOF_ROW
-    [[ -n "${dom}" || -n "${nm}" ]] || continue
-    if [[ -n "${enchex}" ]]; then
-      val="$(naoko_cook_decrypt_blob "${enchex}" "${key_hex}" 2>/dev/null || true)"
-    fi
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "${dom}" "${fl}" "${path}" "${sec}" "${exp}" "${nm}" "${val}" >> "${stage}"
-  done < "${raw}"
-  return 0
+  fb_hex="$(naoko_cook_pbkdf2_sha1_16 "peanuts" "saltysalt" 1)" || return 1
+  rm -f -- "${v20_f}"
+  _NCK_K1="${key_hex}" _NCK_K2="${fb_hex}" LC_ALL=C awk \
+    -v mode="batch" -v db_ver="${db_ver}" -v v20_f="${v20_f}" \
+    "${_NAOKO_COOK_AWK_AES_CBC}" < "${raw}" > "${stage}" || rc=$?
+  if [[ -f "${v20_f}" ]]; then
+    rm -f -- "${v20_f}"
+    printf 'WARN\tEDECRYPT\tchrome_v20_appbound_not_supported\n' >&2
+  fi
+  return "${rc}"
 }
 
 naoko_cook_export_live_from_path() {
