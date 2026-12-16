@@ -322,5 +322,13 @@ naoko session import guide (asuka OC4/S4 compliant - zero live profile scraping)
     2. Save host files:  ~/.config/naoko/sessions/scholar.google.com.cookies
                          ~/.config/naoko/sessions/scholar.google.com.ua
     3. Lock permissions: chmod 600 ~/.config/naoko/sessions/*
+
+  Method C (Opt-in live browser import, read-only, via --from-browser):
+    naoko --from-browser firefox
+    (ids: safari chrome chromium brave edge vivaldi opera firefox librewolf waterfox lynx)
+    Cookie rows are copied read-only into a 0600 scratch jar, host-pinned per
+    request, and deleted at exit. Nothing is ever written back to the browser
+    profile; Chrome-family values are decrypted locally via the browser's own
+    OS key entry (the secret is never printed, logged, or written anywhere).
 EOF_GUIDE
 }

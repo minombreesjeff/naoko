@@ -21,6 +21,7 @@ source "${SCRIPT_DIR}/lib/core.sh"
 source "${SCRIPT_DIR}/lib/math.sh"
 source "${SCRIPT_DIR}/lib/json.sh"
 source "${SCRIPT_DIR}/lib/session.sh"
+source "${SCRIPT_DIR}/lib/cookies_live.sh"
 source "${SCRIPT_DIR}/lib/http.sh"
 source "${SCRIPT_DIR}/lib/tabular.sh"
 source "${SCRIPT_DIR}/lib/models.sh"
@@ -74,6 +75,7 @@ Projection & Engine Controls:
 Browser Session Import (asuka OC4/S4 compliant):
       --user-agent STR         Custom User-Agent for browser-capable web search engines
       --cookie-file PATH       Exported Netscape cookies.txt (host-pinned per engine)
+      --from-browser ID        Opt-in read-only cookie import from local browser stores
       --session-dir DIR        Staged 0600 per-host session vault directory
       --enable-browser-engines Enable keyless HTML search fallbacks (DuckDuckGo/Scholar)
       --cookie-help            Print safe cookie/UA export & vault setup guide
@@ -520,7 +522,7 @@ naoko_main() {
   local name_q="" orcid_q="" oa_q="" aff_q="" cc_q="" fld_q="auto" fmt="text" quiet="0" pos_name=""
   local from_file="" save_snap="" from_snap="" deg_q="" pdoc_q="" hon_q="" py_q="" brd_q="" gr_q=""
   local years_t="10" max_k="5" mc_runs="3000" user_seed="" forced_eng="" no_llm="0" browser_on="0"
-  local u_ua="" u_ck="" v_dir="${XDG_CONFIG_HOME:-${HOME:-}/.config}/naoko/sessions"
+  local u_ua="" u_ck="" v_dir="${XDG_CONFIG_HOME:-${HOME:-}/.config}/naoko/sessions" from_browser=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
       -h|--help)        naoko_usage; return "${NAOKO_EXIT_OK}" ;;
@@ -550,6 +552,7 @@ naoko_main() {
       --enable-browser-engines) browser_on="1"; shift ;;
       --user-agent)     [[ $# -ge 2 ]] || return "${NAOKO_EXIT_USAGE}"; u_ua="$2"; shift 2 ;;
       --cookie-file)    [[ $# -ge 2 ]] || return "${NAOKO_EXIT_USAGE}"; u_ck="$2"; shift 2 ;;
+      --from-browser)   [[ $# -ge 2 ]] || return "${NAOKO_EXIT_USAGE}"; from_browser="$2"; shift 2 ;;
       --session-dir)    [[ $# -ge 2 ]] || return "${NAOKO_EXIT_USAGE}"; v_dir="$2"; shift 2 ;;
       --format)         [[ $# -ge 2 ]] || return "${NAOKO_EXIT_USAGE}"; fmt="$2"; shift 2 ;;
       --json)           fmt="json"; shift ;;
@@ -568,6 +571,17 @@ naoko_main() {
     return "${NAOKO_EXIT_USAGE}"
   fi
   _NAOKO_RUNTIME_TMPDIR="$(naoko_core_mktemp_dir)" || return "${NAOKO_EXIT_RUNTIME}"
+  if [[ -n "${from_browser}" ]]; then
+    if [[ -n "${u_ck}" ]]; then
+      naoko_core_log_err "--from-browser and --cookie-file are mutually exclusive."
+      return "${NAOKO_EXIT_USAGE}"
+    fi
+    u_ck="$(naoko_cook_export_live "${from_browser}" "${_NAOKO_RUNTIME_TMPDIR}/live_cookies.txt")" || {
+      naoko_core_log_err "Live browser cookie import failed for: ${from_browser}"
+      return "${NAOKO_EXIT_RUNTIME}"
+    }
+    [[ "${quiet}" == "1" ]] || naoko_core_log_info "Imported live browser cookies (read-only): ${from_browser}"
+  fi
   naoko_run_pipeline "${_NAOKO_RUNTIME_TMPDIR}" "${from_snap}" "${from_file}" "${save_snap}" "${no_llm}" \
     "${forced_eng}" "${name_q}" "${orcid_q}" "${oa_q}" "${aff_q}" "${cc_q}" "${fld_q}" \
     "${deg_q}" "${pdoc_q}" "${hon_q}" "${py_q}" "${brd_q}" "${gr_q}" \

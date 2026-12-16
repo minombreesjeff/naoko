@@ -5,7 +5,7 @@
 [[ -n "${_NAOKO_CORE_SH_LOADED:-}" ]] && return 0
 readonly _NAOKO_CORE_SH_LOADED=1
 
-readonly NAOKO_VERSION="1.1.0"
+readonly NAOKO_VERSION="1.2.0"
 readonly NAOKO_EXIT_OK=0
 readonly NAOKO_EXIT_RUNTIME=1
 readonly NAOKO_EXIT_USAGE=2
