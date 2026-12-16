@@ -341,14 +341,29 @@ readonly _NAOKO_JSON_AWK_ENRICHMENT_NORM='
 function _nj_enum(val, allowed_re, fallback) {
   return (val ~ allowed_re) ? val : fallback
 }
-BEGIN { FS = "\t" }
+function _nj_field(val,    v) {
+  v = tolower(val); gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
+  if (v == "" || v == "unknown" || v == "auto" || v == "default_general") { return "unknown" }
+  if (has_af) { return (v in af_ok) ? v : "unknown" }
+  return (v ~ /^[a-z0-9_]+$/) ? v : "unknown"
+}
+BEGIN {
+  FS = "\t"; has_af = 0
+  if (ENVIRON["_NJ_ALLOWED_FIELDS"] != "") {
+    has_af = 1; naf = split(ENVIRON["_NJ_ALLOWED_FIELDS"], af_a, ",")
+    for (i = 1; i <= naf; i++) {
+      fk = tolower(af_a[i]); gsub(/^[[:space:]]+|[[:space:]]+$/, "", fk)
+      if (fk != "" && fk != "unknown" && fk != "auto" && fk != "default_general") { af_ok[fk] = 1 }
+    }
+  }
+}
 {
   mid  = ($1 != "") ? $1 : "unknown"
   fn   = ($2 != "") ? $2 : "unknown"
   orc  = ($3 ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9Xx]$/) ? toupper($3) : "unknown"
   aff  = ($4 != "") ? $4 : "unknown"
   cc   = ($5 ~ /^[A-Za-z][A-Za-z]$/) ? toupper($5) : "unknown"
-  fc   = ($6 ~ /^[a-z0-9_]+$/) ? $6 : "default_general"
+  fc   = _nj_field($6)
   sec  = ($7 != "") ? $7 : "unknown"
   deg  = _nj_enum($8, "^(PhD|MD_PhD|Professional_Doctorate|MSc|BSc|unknown)$", "unknown")
   pdoc = _nj_enum($9, "^(MD|DVM|JD|PharmD|DDS|none|unknown)$", "unknown")
@@ -537,6 +552,7 @@ EOF_LFLAT
 
 naoko_json_parse_enrichment_tsv() {
   local raw_llm_text="${1:-}"
+  local allowed_flds="${2:-}"
   local clean_json="" inj_flag="" raw_rows=""
   clean_json="$(naoko_json_extract_embedded_object "${raw_llm_text}")" || return 1
   inj_flag="$(printf '%s\n' "${clean_json}" | naoko_json_get ".prompt_injection_suspected" - 2>/dev/null || printf 'false')"
@@ -546,7 +562,7 @@ naoko_json_parse_enrichment_tsv() {
   raw_rows="$(printf '%s\n' "${clean_json}" | naoko_json_query_table ".candidates" \
     "matched_author_id,full_name,orcid,primary_affiliation,country_code,field_code,national_sector_code,highest_degree,professional_doctorate,degree_honors,phd_year,board_certification,academic_rank,pi_grants_count,disambiguation_confidence" -)" || return 1
   [[ -n "${raw_rows}" ]] || return 0
-  LC_ALL=C awk "${_NAOKO_JSON_AWK_ENRICHMENT_NORM}" <<EOF_ROWS
+  _NJ_ALLOWED_FIELDS="${allowed_flds}" LC_ALL=C awk "${_NAOKO_JSON_AWK_ENRICHMENT_NORM}" <<EOF_ROWS
 ${raw_rows}
 EOF_ROWS
 }

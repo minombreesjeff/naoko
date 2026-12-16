@@ -288,7 +288,7 @@ naoko_try_llm_enrichment() {
     [[ "${rc}" -eq "${NAOKO_HTTP_SKIP_NO_AUTH}" || "${rc}" -ne 0 ]] && continue
     llm_txt="$(naoko_json_extract_llm_text "${x_path}" "${resp_f}" 2>/dev/null || true)"
     if [[ -n "${llm_txt}" ]]; then
-      naoko_json_parse_enrichment_tsv "${llm_txt}" 2>/dev/null && return 0
+      naoko_json_parse_enrichment_tsv "${llm_txt}" "${allowed_flds}" 2>/dev/null && return 0
     fi
   done
   return 1
@@ -296,7 +296,7 @@ naoko_try_llm_enrichment() {
 
 naoko_merge_candidate_meta() {
   local stub_row="$1" eline="$2" fld_opt="$3" deg_opt="$4" pdoc_opt="$5" hon_opt="$6" py_opt="$7" brd_opt="$8" gr_opt="$9"
-  local aid="" nm="" orc="" aff="" cc="" f_asjc="" top=""
+  local aid="" nm="" orc="" aff="" cc="" f_asjc="" top="" e_orc="" e_aff="" e_fld=""
   aid="$(printf '%s\n' "${stub_row}" | cut -f1)"; nm="$(printf '%s\n' "${stub_row}" | cut -f2)"
   orc="$(printf '%s\n' "${stub_row}" | cut -f3)"; aff="$(printf '%s\n' "${stub_row}" | cut -f4)"
   cc="$(printf '%s\n' "${stub_row}" | cut -f5)";  f_asjc="$(printf '%s\n' "${stub_row}" | cut -f9)"
@@ -304,9 +304,13 @@ naoko_merge_candidate_meta() {
   local fhint="${fld_opt}" deg="${deg_opt:-unknown}" pdoc="${pdoc_opt:-unknown}" hon="${hon_opt:-unknown}"
   local py="${py_opt:--1}" brd="${brd_opt:-none}" rnk="unknown" gr="${gr_opt:-0}" conf="0.85" sec="unknown"
   if [[ -n "${eline}" ]]; then
-    [[ "${orc}" == "unknown" ]] && orc="$(printf '%s\n' "${eline}" | cut -f3)"
-    [[ "${aff}" == "unknown" ]] && aff="$(printf '%s\n' "${eline}" | cut -f4)"
-    [[ "${fhint}" == "auto" ]]  && fhint="$(printf '%s\n' "${eline}" | cut -f6)"
+    e_orc="$(printf '%s\n' "${eline}" | cut -f3)"; e_aff="$(printf '%s\n' "${eline}" | cut -f4)"
+    e_fld="$(printf '%s\n' "${eline}" | cut -f6)"
+    [[ "${orc}" == "unknown" && -n "${e_orc}" && "${e_orc}" != "unknown" ]] && orc="${e_orc}"
+    [[ "${aff}" == "unknown" && -n "${e_aff}" && "${e_aff}" != "unknown" ]] && aff="${e_aff}"
+    if [[ "${fhint}" == "auto" && -n "${e_fld}" && "${e_fld}" != "unknown" && "${e_fld}" != "default_general" && "${e_fld}" != "auto" ]]; then
+      fhint="${e_fld}"
+    fi
     sec="$(printf '%s\n' "${eline}" | cut -f7)"
     [[ -z "${deg_opt}" ]]  && deg="$(printf '%s\n' "${eline}" | cut -f8)"
     [[ -z "${pdoc_opt}" ]] && pdoc="$(printf '%s\n' "${eline}" | cut -f9)"
@@ -317,8 +321,15 @@ naoko_merge_candidate_meta() {
     [[ -z "${gr_opt}" ]]   && gr="$(printf '%s\n' "${eline}" | cut -f14)"
     conf="$(printf '%s\n' "${eline}" | cut -f15)"
   fi
-  [[ "${fhint}" == "auto" && "${f_asjc}" != "0" ]] && fhint="${f_asjc}"
-  [[ "${fhint}" == "auto" && -n "${top}" ]] && fhint="${top}"
+  if [[ "${fhint}" == "auto" ]]; then
+    if [[ "${f_asjc}" != "0" && -n "${top}" && "${top}" != "general" ]]; then
+      fhint="${f_asjc}:${top}"
+    elif [[ "${f_asjc}" != "0" ]]; then
+      fhint="${f_asjc}"
+    elif [[ -n "${top}" && "${top}" != "general" ]]; then
+      fhint="${top}"
+    fi
+  fi
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
     "${aid}" "${nm}" "${orc}" "${aff}" "${cc}" "${fhint}" "${sec}" \
     "${deg}" "${pdoc}" "${hon}" "${py}" "${brd}" "${rnk}" "${gr}" "${conf}"

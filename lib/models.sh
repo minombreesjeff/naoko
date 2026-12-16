@@ -95,16 +95,23 @@ FNR <= max_w && NF >= 5 {
 END {
   hint = ENVIRON["_NM_HINT"]
   hc = tolower(hint); gsub(/^[[:space:]]+|[[:space:]]+$/, "", hc)
-  if (hc != "" && hc != "unknown" && hc != "auto") {
+  if (hc != "" && hc != "unknown" && hc != "auto" && hc != "default_general") {
     for (i = 1; i <= idx; i++) {
-      if (f_code[i] == hc || (hc ~ /^[0-9]+$/ && f_asjc[i] == (hc + 0) && f_asjc[i] > 0)) {
+      if (f_code[i] == hc) {
         print f_row[i]; exit 0
       }
     }
   }
+  hint_asjc = 0
+  if (match(hc, /^[0-9]+/)) {
+    ha = substr(hc, RSTART, RLENGTH) + 0
+    if (ha >= 11 && ha <= 36) { hint_asjc = ha }
+  }
   dom_asjc = 0; dom_cnt = 0
   for (a in asjc_cnt) { if (asjc_cnt[a] > dom_cnt) { dom_cnt = asjc_cnt[a]; dom_asjc = a + 0 } }
-  blob = " " _nmod_norm_txt(hint) " " blob " "
+  if (dom_asjc == 0 && hint_asjc > 0) { dom_asjc = hint_asjc }
+  blob_h = (hc == "auto" || hc == "unknown" || hc == "default_general") ? "" : hint
+  blob = " " _nmod_norm_txt(blob_h) " " blob " "
   best_i = (def_idx > 0) ? def_idx : 1; best_sc = 0.0
   for (i = 1; i <= idx; i++) {
     if (f_code[i] == "default_general") { continue }
@@ -117,11 +124,11 @@ END {
     nv = split(f_ven[i], vns, "|")
     for (v = 1; v <= nv; v++) {
       vn = _nmod_norm_txt(vns[v])
-      if (vn != "" && vn !~ /^(nature|science|pnas|cell)$/ && index(blob, vn) > 0) {
+      if (vn != "" && vn !~ /^(nature|science|pnas|cell)$/ && index(blob, " " vn " ") > 0) {
         sc += (f_asjc[i] == 0 ? 3.8 : 2.5)
       }
     }
-    if (sc > best_sc) { best_sc = sc; best_i = i }
+    if (sc > best_sc || (sc > 0.0 && sc == best_sc && f_asjc[i] == 0 && f_asjc[best_i] > 0)) { best_sc = sc; best_i = i }
   }
   print f_row[best_i]
 }
