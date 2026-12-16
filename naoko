@@ -97,7 +97,10 @@ naoko_allowed_fields_csv() {
 }
 
 naoko_compute_seed_hex() {
-  local ident="$1" user_seed="$2"
+  local cid="$1" user_seed="$2" cname="${3:-}" ident="$1"
+  case "${cid}" in
+    local_[0-9]*) [[ -n "${cname}" ]] && ident="${cid}:${cname}" ;;
+  esac
   if [[ -n "${user_seed}" ]]; then
     printf '%s:%s' "${ident}" "${user_seed}" | naoko_core_sha256
   else
@@ -407,44 +410,67 @@ naoko_save_snapshot_bundle() {
   } | naoko_core_atomic_write "${dest_path}" 0600
 }
 
+readonly _NAOKO_AWK_LOAD_SNAPSHOT='
+function _nsn_fail(c) { err_code = c; exit c }
+BEGIN { wdir = ENVIRON["_NK_WDIR"]; err_code = 0; n_cand = 0; max_i = 0 }
+/^[[:space:]]*(#|$)/ { next }
+$1 == "@CANDIDATE" {
+  if (NF != 19 || $2 !~ /^[0-9]+$/ || length($2) > 4) { _nsn_fail(2) }
+  idx = $2 + 0
+  if (idx < 1 || idx > max_c || (idx in C_META)) { _nsn_fail(2) }
+  wf = wdir "/snap_w_" idx ".tsv"
+  printf "" > wf; close(wf)
+  mrow = $3
+  for (i = 4; i <= 19; i++) { mrow = mrow "\t" $i }
+  C_META[idx] = mrow; C_WF[idx] = wf; W_CNT[idx] = 0; n_cand++
+  if (idx > max_i) { max_i = idx }
+  next
+}
+$1 == "@WORK" {
+  if (NF != 11 || $2 !~ /^[0-9]+$/ || length($2) > 4) { _nsn_fail(2) }
+  idx = $2 + 0
+  if (idx < 1 || idx > max_c || !(idx in C_META)) { _nsn_fail(2) }
+  W_CNT[idx]++
+  if (W_CNT[idx] > max_w) { _nsn_fail(3) }
+  wf = C_WF[idx]; wrow = $3
+  for (i = 4; i <= 11; i++) { wrow = wrow "\t" $i }
+  print wrow >> wf; close(wf)
+  next
+}
+{ _nsn_fail(2) }
+END {
+  if (err_code != 0) { exit err_code }
+  if (n_cand < 1) { exit 2 }
+  for (i = 1; i <= max_i; i++) {
+    if (i in C_META) { print C_WF[i] "\t" C_META[i] }
+  }
+}
+'
+
 naoko_load_snapshot_bundle() {
   local snap_path="$1" work_dir="$2" user_seed="$3"
   naoko_tab_check_file_bounds "${snap_path}" || return 1
-  local hdr=""
+  local hdr="" manifest="${work_dir}/snap_manifest.tsv"
   hdr="$(LC_ALL=C head -n 1 "${snap_path}" || true)"
   [[ "${hdr}" == "# NAOKO_SNAPSHOT_V1" ]] || {
     naoko_core_log_err "Invalid snapshot header in ${snap_path}"
     return 1
   }
-  local manifest="${work_dir}/snap_manifest.tsv"
-  LC_ALL=C tr -d '\000' < "${snap_path}" | LC_ALL=C awk -F '\t' -v wdir="${work_dir}" '
-  $1 == "@CANDIDATE" && NF >= 19 {
-    idx = $2 + 0; wf = wdir "/snap_w_" idx ".tsv"
-    printf "" > wf; close(wf)
-    mrow = $3
-    for (i = 4; i <= 19; i++) { mrow = mrow "\t" $i }
-    C_META[idx] = mrow; C_WF[idx] = wf
-    if (idx > max_i) { max_i = idx }
-  }
-  $1 == "@WORK" && NF >= 11 {
-    idx = $2 + 0; wf = wdir "/snap_w_" idx ".tsv"
-    wrow = $3
-    for (i = 4; i <= 11; i++) { wrow = wrow "\t" $i }
-    print wrow >> wf; close(wf)
-  }
-  END {
-    for (i = 1; i <= max_i; i++) {
-      if (i in C_META) { print C_WF[i] "\t" C_META[i] }
-    }
-  }' > "${manifest}"
+  if ! LC_ALL=C tr -d '\000' < "${snap_path}" | _NK_WDIR="${work_dir}" LC_ALL=C awk -F '\t' \
+    -v max_c="${NAOKO_MODEL_MAX_CANDIDATES}" -v max_w="${NAOKO_MODEL_MAX_WORKS}" \
+    "${_NAOKO_AWK_LOAD_SNAPSHOT}" > "${manifest}"; then
+    naoko_core_log_err "Corrupt or out-of-bounds snapshot bundle in ${snap_path}"
+    return 1
+  fi
   if [[ -n "${user_seed}" ]]; then
-    local patched="${work_dir}/snap_manifest_seeded.tsv" line="" wp="" mr="" cid="" sh=""
+    local patched="${work_dir}/snap_manifest_seeded.tsv" line="" wp="" mr="" cid="" cname="" sh=""
     : > "${patched}"
     while IFS= read -r line || [[ -n "${line}" ]]; do
       [[ -n "${line}" ]] || continue
       wp="${line%%$'\t'*}"; mr="${line#*$'\t'}"
       cid="$(printf '%s\n' "${mr}" | cut -f1)"
-      sh="$(naoko_compute_seed_hex "${cid}" "${user_seed}")"
+      cname="$(printf '%s\n' "${mr}" | cut -f2)"
+      sh="$(naoko_compute_seed_hex "${cid}" "${user_seed}" "${cname}")" || return 1
       printf '%s\t%s\t%s\n' "${wp}" "$(printf '%s\n' "${mr}" | cut -f1-16)" "${sh}" >> "${patched}"
     done < "${manifest}"
     manifest="${patched}"
@@ -469,7 +495,7 @@ naoko_build_file_batch() {
     [[ "${sub_i}" -le "${max_k}" ]] || break
     local cid="local_${sub_i}" cname="${disp_name}" shex=""
     [[ "${n_sp}" -gt 1 ]] && cname="${disp_name} [homonym-split #${sub_i}]"
-    shex="$(naoko_compute_seed_hex "${cid}:${cname}" "${user_seed}")"
+    shex="$(naoko_compute_seed_hex "${cid}" "${user_seed}" "${cname}")"
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\tunknown\t%s\t%s\t%s\t%s\t%s\tunknown\t%s\t1.00\t%s\t%s\n' \
       "${sp_f}" "${cid}" "${cname}" "${orcid_q:-unknown}" "${aff_q:-Local File}" "${cc_q:-unknown}" \
       "${fld_q:-auto}" "${deg_q:-unknown}" "${pdoc_q:-unknown}" "${hon_q:-unknown}" \
