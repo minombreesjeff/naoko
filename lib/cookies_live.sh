@@ -20,6 +20,7 @@ readonly NAOKO_COOK_MAX_DB_BYTES=8388608
 readonly NAOKO_COOK_AES_IV_HEX="20202020202020202020202020202020"
 
 # Minimal read-only SQLite 3 table dumper in pure POSIX awk (BSD bwk/nawk, Debian mawk, GNU gawk).
+# Uses O(N) 4 KiB page-chunked hex indexing (CH[]) to avoid quadratic string concatenation on large DBs.
 # stdin: hex dump (od -An -v -tx1). ENVIRON["_NCK_TABLE"] = table name.
 # stdout: line 1 = TAB-separated column names (recovered from CREATE TABLE), then data rows.
 # Blob values are emitted as "hex:"-prefixed lowercase hex. Exit: 2 size, 4 format, 6 walk bound, 7 table error.
@@ -27,30 +28,50 @@ readonly _NAOKO_COOK_AWK_SQLITE='
 function _cq_hd(h) {
   return (index("0123456789abcdef", substr(h, 1, 1)) - 1) * 16 + (index("0123456789abcdef", substr(h, 2, 1)) - 1)
 }
+function _cq_db_b(i,   ci, bi) {
+  if (i < 0 || i >= TOT_B) { return 0 }
+  ci = int(i / 4096)
+  bi = (i % 4096) * 2 + 1
+  return _cq_hd(substr(CH[ci], bi, 2))
+}
+function _cq_db_be(off, n,   v, i) {
+  v = 0
+  for (i = 0; i < n; i++) { v = v * 256 + _cq_db_b(off + i) }
+  return v
+}
+function _cq_db_varint(off,   v, i, c) {
+  v = 0
+  for (i = 0; i < 8; i++) {
+    c = _cq_db_b(off + i)
+    v = v * 128 + (c % 128)
+    if (c < 128) { _CQ_VN = i + 1; return v }
+  }
+  _CQ_VN = 9
+  return v * 256 + _cq_db_b(off + 8)
+}
+function _cq_slice(off, n,   out, rem, ci, bo, take) {
+  out = ""; rem = n
+  while (rem > 0 && off < TOT_B) {
+    ci = int(off / 4096); bo = off % 4096
+    take = 4096 - bo
+    if (take > rem) { take = rem }
+    out = out substr(CH[ci], 2 * bo + 1, 2 * take)
+    off += take; rem -= take
+  }
+  return out
+}
 function _cqb(hx, i) {
   if (i < 0 || 2 * i + 1 > length(hx)) { return 0 }
   return _cq_hd(substr(hx, 2 * i + 1, 2))
-}
-function _cq_be(hx, off, n,   v, i) {
-  v = 0
-  for (i = 0; i < n; i++) { v = v * 256 + _cqb(hx, off + i) }
-  return v
-}
-function _cq_vlen(v,   i, p) {
-  p = 128
-  for (i = 2; i <= 9; i++) {
-    if (v < p) { return i - 1 }
-    p = p * 128
-  }
-  return 9
 }
 function _cq_varint(hx, off,   v, i, c) {
   v = 0
   for (i = 0; i < 8; i++) {
     c = _cqb(hx, off + i)
     v = v * 128 + (c % 128)
-    if (c < 128) { return v }
+    if (c < 128) { _CQ_VN = i + 1; return v }
   }
+  _CQ_VN = 9
   return v * 256 + _cqb(hx, off + 8)
 }
 function _cq_serial_len(st) {
@@ -83,7 +104,7 @@ function _cq_bytes(hx, off, n,   s, i) {
 }
 function _cq_cellval(hx, off, st) {
   if (st == 0) { return "" }
-  if (st >= 1 && st <= 6) { return sprintf("%d", _cq_int(hx, off, _cq_serial_len(st))) }
+  if (st >= 1 && st <= 6) { return sprintf("%.0f", _cq_int(hx, off, _cq_serial_len(st))) }
   if (st == 7) { return "" }
   if (st == 8) { return "0" }
   if (st == 9) { return "1" }
@@ -91,17 +112,17 @@ function _cq_cellval(hx, off, st) {
   if (st % 2 == 1) { return _cq_clean(_cq_bytes(hx, off, int((st - 13) / 2))) }
   return "hex:" substr(hx, 2 * off + 1, 2 * int((st - 12) / 2))
 }
-function _cq_parse_record(hx, off,   hlen, cur, st, n) {
-  hlen = _cq_varint(hx, off)
-  cur = off + _cq_vlen(hlen)
+function _cq_parse_record(hx,   hlen, cur, st, n) {
+  hlen = _cq_varint(hx, 0)
+  cur = _CQ_VN
   RC = 0
-  while (cur < off + hlen && RC < 256) {
+  while (cur < hlen && RC < 256) {
     st = _cq_varint(hx, cur)
-    cur += _cq_vlen(st)
+    cur += _CQ_VN
     RC++
     QRT[RC] = st
   }
-  cur = off + hlen
+  cur = hlen
   for (n = 1; n <= RC; n++) {
     QRV[n] = _cq_cellval(hx, cur, QRT[n])
     cur += _cq_serial_len(QRT[n])
@@ -169,72 +190,90 @@ function _cq_dispatch() {
   }
   _cq_emit_row()
 }
-function _cq_walk(pgno, depth,   bo, hoff, pt, ncell, i, cp, plen, rid, X, M, K, loc, pay, ovf, need, obo, chunk) {
+function _cq_walk(pgno, depth,   bo, hoff, pt, ncell, i, cptr, cp, plen, rid, X, M, K, loc, pay, ovf, need, obo, chunk) {
   if (depth > 24 || pgno < 1 || pgno > NPAGES) { exit 6 }
   VIS++
   if (VIS > 8192) { exit 6 }
   bo = (pgno - 1) * PSIZE
   hoff = (pgno == 1) ? 100 : 0
-  pt = _cqb(HX, bo + hoff)
+  pt = _cq_db_b(bo + hoff)
   if (pt == 5) {
-    ncell = _cq_be(HX, bo + hoff + 3, 2)
+    ncell = _cq_db_be(bo + hoff + 3, 2)
     for (i = 0; i < ncell; i++) {
-      cp = bo + _cq_be(HX, bo + hoff + 12 + 2 * i, 2)
-      _cq_walk(_cq_be(HX, cp, 4), depth + 1)
+      cptr = _cq_db_be(bo + hoff + 12 + 2 * i, 2)
+      if (cptr == 0 && PSIZE == 65536) { cptr = 65536 }
+      cp = bo + cptr
+      _cq_walk(_cq_db_be(cp, 4), depth + 1)
     }
-    _cq_walk(_cq_be(HX, bo + hoff + 8, 4), depth + 1)
+    _cq_walk(_cq_db_be(bo + hoff + 8, 4), depth + 1)
     return
   }
   if (pt != 13) { return }
-  ncell = _cq_be(HX, bo + hoff + 3, 2)
+  ncell = _cq_db_be(bo + hoff + 3, 2)
   for (i = 0; i < ncell; i++) {
-    cp = bo + _cq_be(HX, bo + hoff + 8 + 2 * i, 2)
-    plen = _cq_varint(HX, cp)
-    cp += _cq_vlen(plen)
-    rid = _cq_varint(HX, cp)
-    cp += _cq_vlen(rid)
+    cptr = _cq_db_be(bo + hoff + 8 + 2 * i, 2)
+    if (cptr == 0 && PSIZE == 65536) { cptr = 65536 }
+    cp = bo + cptr
+    plen = _cq_db_varint(cp)
+    cp += _CQ_VN
+    rid = _cq_db_varint(cp)
+    cp += _CQ_VN
+    if (plen < 0 || plen > 1048576) { exit 6 }
     X = USABLE - 35
     if (plen <= X) {
-      _cq_parse_record(HX, cp)
+      _cq_parse_record(_cq_slice(cp, plen))
       _cq_dispatch()
       continue
     }
     M = int((USABLE - 12) * 32 / 255) - 23
     K = M + int((plen - M) % (USABLE - 4))
     loc = (K <= X) ? K : M
-    pay = substr(HX, 2 * cp + 1, 2 * loc)
-    ovf = _cq_be(HX, cp + loc, 4)
+    pay = _cq_slice(cp, loc)
+    ovf = _cq_db_be(cp + loc, 4)
     need = plen - loc
     while (need > 0 && ovf >= 1 && ovf <= NPAGES) {
       obo = (ovf - 1) * PSIZE
       chunk = (need > USABLE - 4) ? USABLE - 4 : need
-      pay = pay substr(HX, 2 * (obo + 4) + 1, 2 * chunk)
+      pay = pay _cq_slice(obo + 4, chunk)
       need -= chunk
-      ovf = _cq_be(HX, obo, 4)
+      ovf = _cq_db_be(obo, 4)
       OFW++
       if (OFW > 100000) { exit 6 }
     }
     if (need > 0) { exit 6 }
-    _cq_parse_record(pay, 0)
+    _cq_parse_record(pay)
     _cq_dispatch()
   }
 }
-BEGIN { HX = "" }
+BEGIN { HBUF = ""; NCH = 0; TOT_HEX = 0 }
 {
   gsub(/[[:space:]]/, "")
-  HX = HX $0
-  if (length(HX) > 16777216) { exit 2 }
+  HBUF = HBUF $0
+  while (length(HBUF) >= 8192) {
+    TOT_HEX += 8192
+    if (TOT_HEX > 16777216) { exit 2 }
+    CH[NCH++] = substr(HBUF, 1, 8192)
+    HBUF = substr(HBUF, 8193)
+  }
 }
 END {
-  if (length(HX) < 200) { exit 2 }
-  if (substr(HX, 1, 32) != "53514c69746520666f726d6174203300") { exit 4 }
-  PSIZE = _cq_be(HX, 16, 2)
+  if (TOT_HEX > 16777216) { exit 2 }
+  if (length(HBUF) > 0) {
+    TOT_HEX += length(HBUF)
+    if (TOT_HEX > 16777216) { exit 2 }
+    CH[NCH++] = HBUF
+    HBUF = ""
+  }
+  TOT_B = int(TOT_HEX / 2)
+  if (TOT_B < 100) { exit 2 }
+  if (_cq_slice(0, 16) != "53514c69746520666f726d6174203300") { exit 4 }
+  PSIZE = _cq_db_be(16, 2)
   if (PSIZE == 1) { PSIZE = 65536 }
   if (PSIZE < 512 || PSIZE > 65536 || PSIZE % 2 != 0) { exit 4 }
-  USABLE = PSIZE - _cqb(HX, 20)
+  USABLE = PSIZE - _cq_db_b(20)
   if (USABLE < 480) { exit 4 }
-  if (_cq_be(HX, 56, 4) != 1) { exit 4 }
-  NPAGES = int(length(HX) / 2 / PSIZE)
+  if (_cq_db_be(56, 4) != 1) { exit 4 }
+  NPAGES = int(TOT_B / PSIZE)
   if (NPAGES < 1) { exit 4 }
   TABLE = ENVIRON["_NCK_TABLE"]
   if (TABLE == "") { exit 7 }
@@ -280,15 +319,17 @@ NR == 1 {
   val = (hv <= NF) ? $hv : ""
   pa = (hp <= NF) ? $hp : ""
   if (pa == "") { pa = "/" }
-  exv = (hx <= NF) ? ($hx + 0) : 0
-  if (exv !~ /^[0-9]+$/) { exv = 0 }
-  sec = (hs && hs <= NF && ($hs + 0) == 1) ? 1 : 0
+  exs = (hx <= NF) ? $hx : "0"
+  gsub(/^[[:space:]]+|[[:space:]]+$/, "", exs)
+  exv = (exs ~ /^[0-9]+$/) ? (exs + 0.0) : 0
+  if (exv > 100000000000.0) { exv = int(exv / 1000.0) }
+  sec = (hs && hs <= NF && ($hs + 0) == 1) ? "TRUE" : "FALSE"
   fl = (substr(host, 1, 1) == ".") ? "TRUE" : "FALSE"
-  printf "%s\t%s\t%s\t%d\t%d\t%s\t%s\n", host, fl, pa, sec, exv, nm, val
+  printf "%s\t%s\t%s\t%s\t%.0f\t%s\t%s\n", host, fl, pa, sec, exv, nm, val
 }
 '
 
-# Chrome family (cookies): dump rows -> 8 columns; encrypted_value hex blob passed through for shell decrypt.
+# Chrome family (cookies): dump rows -> 8 columns; encrypted_value hex blob passed through for decrypt.
 readonly _NAOKO_COOK_AWK_CH_MAP='
 BEGIN { FS = "\t" }
 NR == 1 {
@@ -313,26 +354,31 @@ NR == 1 {
   val = (iv <= NF) ? $iv : ""
   pa = (ip <= NF) ? $ip : ""
   if (pa == "") { pa = "/" }
-  exv = (ix <= NF) ? ($ix + 0) : 0
+  exs = (ix <= NF) ? $ix : "0"
+  gsub(/^[[:space:]]+|[[:space:]]+$/, "", exs)
+  exv = (exs ~ /^[0-9]+$/) ? (exs + 0.0) : 0
   if (exv > 0) {
-    exv = int((exv + 500000) / 1000000) - 11644473600
-    if (exv < 0) { exv = 0 }
+    exv = int((exv + 500000.0) / 1000000.0) - 11644473600.0
+    if (exv <= 0) { exv = 1 }
   }
-  sec = (is && is <= NF && ($is + 0) == 1) ? 1 : 0
+  sec = (is && is <= NF && ($is + 0) == 1) ? "TRUE" : "FALSE"
   fl = (substr(host, 1, 1) == ".") ? "TRUE" : "FALSE"
   enc = (ie && ie <= NF) ? $ie : ""
   sub(/^hex:/, "", enc)
-  printf "%s\t%s\t%s\t%d\t%d\t%s\t%s\t%s\n", host, fl, pa, sec, exv, nm, val, enc
+  printf "%s\t%s\t%s\t%s\t%.0f\t%s\t%s\t%s\n", host, fl, pa, sec, exv, nm, val, enc
 }
 '
 
-# Safari Cookies.binarycookies parser: hex dump (od -An -v -tx1) -> Netscape 7-column lines.
-# Page-offset table is big-endian; page headers/cookie records are little-endian; dates are
-# little-endian IEEE-754 doubles in Mac-epoch seconds (2001-01-01 = 978307200 unix).
+# Safari Cookies.binarycookies parser: O(N) 4 KiB page-chunked hex dump -> Netscape 7-column lines.
+# Page-offset table is big-endian; page headers/cookie records are little-endian; dates are signed
+# little-endian IEEE-754 doubles in Mac-epoch seconds (2001-01-01 = 978307200 unix; 0.0 = session).
 readonly _NAOKO_COOK_AWK_SAFARI='
-function _csb(i) {
-  if (i < 0 || 2 * i + 1 > length(HX)) { return 0 }
-  return (index("0123456789abcdef", substr(HX, 2 * i + 1, 1)) - 1) * 16 + (index("0123456789abcdef", substr(HX, 2 * i + 2, 1)) - 1)
+function _csb(i,   ci, bi, h) {
+  if (i < 0 || i >= TOT_B) { return 0 }
+  ci = int(i / 4096)
+  bi = (i % 4096) * 2 + 1
+  h = substr(CH[ci], bi, 2)
+  return (index("0123456789abcdef", substr(h, 1, 1)) - 1) * 16 + (index("0123456789abcdef", substr(h, 2, 1)) - 1)
 }
 function _csb_be32(o,   v, i) {
   v = 0
@@ -346,40 +392,60 @@ function _csb_le32(o,   v, i) {
 }
 function _csb_str(o,   s, n, c) {
   s = ""
-  for (n = 0; n < 1024; n++) {
+  for (n = 0; n < 2048; n++) {
     c = _csb(o + n)
     if (c == 0) { break }
-    s = s sprintf("%c", c)
+    if (c < 32 || c == 127) { s = s " " }
+    else { s = s sprintf("%c", c) }
   }
   return s
 }
-function _csb_dbl(o,   m, e, i, b6, b7, v) {
+function _csb_unix_exp(o,   m, raw_e, sign, i, b6, b7, v, e, ux) {
   m = 0
   for (i = 5; i >= 0; i--) { m = m * 256 + _csb(o + i) }
   b6 = _csb(o + 6)
   b7 = _csb(o + 7)
+  sign = (b7 >= 128) ? -1.0 : 1.0
   m = m + (b6 % 16) * 281474976710656.0
-  e = int(b6 / 16) + (b7 % 128) * 16
-  v = 1.0 + m / 4503599627370496.0
-  e = e - 1023
-  for (i = 0; i < 64 && e > 0; i++) { v = v * 2; e-- }
-  for (i = 0; i < 64 && e < 0; i++) { v = v / 2; e++ }
-  return v
+  raw_e = int(b6 / 16) + (b7 % 128) * 16
+  if (raw_e == 0 && m == 0) { return 0 }
+  if (raw_e >= 2047) { return 0 }
+  v = (raw_e == 0) ? (m / 4503599627370496.0) : (1.0 + m / 4503599627370496.0)
+  e = (raw_e == 0) ? -1022 : (raw_e - 1023)
+  if (e > 62) { e = 62 }
+  if (e < -62) { v = 0.0; e = 0 }
+  while (e > 0) { v = v * 2.0; e-- }
+  while (e < 0) { v = v / 2.0; e++ }
+  ux = int(sign * v + 978307200.0)
+  return (ux <= 0) ? 1 : ux
 }
-BEGIN { HX = "" }
+BEGIN { HBUF = ""; NCH = 0; TOT_HEX = 0 }
 {
   gsub(/[[:space:]]/, "")
-  HX = HX $0
-  if (length(HX) > 8388608) { exit 2 }
+  HBUF = HBUF $0
+  while (length(HBUF) >= 8192) {
+    TOT_HEX += 8192
+    if (TOT_HEX > 16777216) { exit 2 }
+    CH[NCH++] = substr(HBUF, 1, 8192)
+    HBUF = substr(HBUF, 8193)
+  }
 }
 END {
-  if (length(HX) < 24 || substr(HX, 1, 8) != "636f6f6b") { exit 4 }
+  if (TOT_HEX > 16777216) { exit 2 }
+  if (length(HBUF) > 0) {
+    TOT_HEX += length(HBUF)
+    if (TOT_HEX > 16777216) { exit 2 }
+    CH[NCH++] = HBUF
+    HBUF = ""
+  }
+  TOT_B = int(TOT_HEX / 2)
+  if (TOT_B < 12 || substr(CH[0], 1, 8) != "636f6f6b") { exit 4 }
   npg = _csb_be32(4)
-  if (npg < 1 || npg > 64) { exit 4 }
+  if (npg < 1 || npg > 4096) { exit 4 }
   rows = 0
   for (pg = 1; pg <= npg; pg++) {
     po = _csb_be32(8 + 4 * (pg - 1))
-    if (po < 1 || po >= length(HX) / 2) { continue }
+    if (po < 1 || po >= TOT_B) { continue }
     if (_csb_le32(po) != 256) { continue }
     nck = _csb_le32(po + 4)
     if (nck < 1 || nck > 4096) { continue }
@@ -392,7 +458,7 @@ END {
       no = _csb_le32(cb + 16)
       pa = _csb_le32(cb + 20)
       vo = _csb_le32(cb + 24)
-      expm = _csb_dbl(cb + 28) + 978307200
+      expm = _csb_unix_exp(cb + 28)
       url = _csb_str(cb + uo)
       nmm = _csb_str(cb + no)
       pth = _csb_str(cb + pa)
@@ -401,12 +467,15 @@ END {
       host = url
       sub("^https?://", "", host)
       sub("/.*$", "", host)
+      sub(":[0-9]+$", "", host)
       gsub(/[[:space:]]/, "", host)
       if (host == "") { continue }
-      if (expm < 0) { expm = 0 }
+      if (pth == "") { pth = "/" }
+      sub_fl = (substr(host, 1, 1) == ".") ? "TRUE" : "FALSE"
+      sec_fl = (flg % 2 == 1) ? "TRUE" : "FALSE"
       rows++
-      if (rows > 2000) { exit 2 }
-      printf "%s\tFALSE\t%s\t%s\t%d\t%s\t%s\n", host, pth, ((flg % 2 == 1) ? "TRUE" : "FALSE"), int(expm), nmm, val
+      if (rows > 20000) { exit 2 }
+      printf "%s\t%s\t%s\t%s\t%.0f\t%s\t%s\n", host, sub_fl, pth, sec_fl, expm, nmm, val
     }
   }
 }
@@ -557,12 +626,39 @@ naoko_cook_dump_sqlite() {
     | _NCK_TABLE="${table}" LC_ALL=C awk "${_NAOKO_COOK_AWK_SQLITE}"
 }
 
+naoko_cook_dump_safari() {
+  local store="$1" fsize=""
+  [[ -f "${store}" && -r "${store}" && ! -L "${store}" ]] || return 1
+  fsize="$(LC_ALL=C wc -c < "${store}" | tr -d '[:space:]')"
+  [[ "${fsize}" -le "${NAOKO_COOK_MAX_DB_BYTES}" ]] || {
+    printf 'ERR\tES5\tcookie_db_exceeds_cap\n' >&2
+    return 1
+  }
+  LC_ALL=C od -An -v -tx1 "${store}" 2>/dev/null | LC_ALL=C awk "${_NAOKO_COOK_AWK_SAFARI}"
+}
+
 naoko_cook_parse_netscape() {
-  local src="$1"
+  local src="$1" fsize=""
+  [[ -f "${src}" && -r "${src}" && ! -L "${src}" ]] || return 1
+  fsize="$(LC_ALL=C wc -c < "${src}" | tr -d '[:space:]')"
+  [[ "${fsize}" -le "${NAOKO_COOK_MAX_DB_BYTES}" ]] || {
+    printf 'ERR\tES5\tcookie_db_exceeds_cap\n' >&2
+    return 1
+  }
   LC_ALL=C tr -d '\000' < "${src}" | LC_ALL=C awk -F '\t' '
-    /^[[:space:]]*#/ { next }
-    NF > 0 && NF < 7 && $0 !~ /^[[:space:]]*$/ { bad = 1 }
-    NF >= 7 && $1 != "" { print }
+    {
+      line = $0; sub(/\r$/, "", line)
+      if (line ~ /^[[:space:]]*$/) { next }
+      if (substr(line, 1, 10) == "#HttpOnly_") {
+        nf = split(substr(line, 11), F, "\t")
+        if (nf >= 7 && F[1] != "") { print line } else { bad = 1 }
+        next
+      }
+      if (line ~ /^[[:space:]]*#/) { next }
+      nf = split(line, F, "\t")
+      if (nf < 7) { bad = 1; next }
+      if (F[1] != "") { print line }
+    }
     END { if (bad) { exit 1 } }'
 }
 
@@ -575,56 +671,132 @@ naoko_cook_try_path() {
 naoko_cook_ff_roots() {
   local home="${HOME:-}"
   case "$1" in
-    firefox)   printf '%s\n' "${home}/.mozilla/firefox" "${home}/Library/Application Support/Firefox" ;;
-    librewolf) printf '%s\n' "${home}/.librewolf" "${home}/Library/Application Support/LibreWolf" ;;
-    waterfox)  printf '%s\n' "${home}/.waterfox" "${home}/Library/Application Support/Waterfox" ;;
+    firefox)
+      printf '%s\n' "${home}/.mozilla/firefox" \
+        "${home}/Library/Application Support/Firefox" \
+        "${home}/snap/firefox/common/.mozilla/firefox" \
+        "${home}/.var/app/org.mozilla.firefox/.mozilla/firefox"
+      ;;
+    librewolf)
+      printf '%s\n' "${home}/.librewolf" \
+        "${home}/Library/Application Support/LibreWolf" \
+        "${home}/.var/app/io.gitlab.librewolf-community/.librewolf"
+      ;;
+    waterfox)
+      printf '%s\n' "${home}/.waterfox" \
+        "${home}/Library/Application Support/Waterfox" \
+        "${home}/.var/app/net.waterfox.waterfox/.waterfox"
+      ;;
   esac
 }
 
 naoko_cook_chrome_dirs() {
   local home="${HOME:-}"
   case "$1" in
-    chrome)   printf '%s\n' "${home}/.config/google-chrome" "${home}/Library/Application Support/Google/Chrome" ;;
-    chromium) printf '%s\n' "${home}/.config/chromium" "${home}/Library/Application Support/Chromium" ;;
-    brave)    printf '%s\n' "${home}/.config/BraveSoftware/Brave-Browser" "${home}/Library/Application Support/BraveSoftware/Brave-Browser" ;;
-    edge)     printf '%s\n' "${home}/.config/microsoft-edge" "${home}/Library/Application Support/Microsoft Edge" ;;
-    vivaldi)  printf '%s\n' "${home}/.config/vivaldi" "${home}/Library/Application Support/Vivaldi" ;;
-    opera)    printf '%s\n' "${home}/.config/opera" "${home}/Library/Application Support/com.operasoftware.Opera" ;;
+    chrome)
+      printf '%s\n' "${home}/.config/google-chrome" \
+        "${home}/Library/Application Support/Google/Chrome" \
+        "${home}/.var/app/com.google.Chrome/config/google-chrome"
+      ;;
+    chromium)
+      printf '%s\n' "${home}/.config/chromium" \
+        "${home}/Library/Application Support/Chromium" \
+        "${home}/snap/chromium/common/chromium" \
+        "${home}/.var/app/org.chromium.Chromium/config/chromium"
+      ;;
+    brave)
+      printf '%s\n' "${home}/.config/BraveSoftware/Brave-Browser" \
+        "${home}/Library/Application Support/BraveSoftware/Brave-Browser" \
+        "${home}/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser"
+      ;;
+    edge)
+      printf '%s\n' "${home}/.config/microsoft-edge" \
+        "${home}/Library/Application Support/Microsoft Edge" \
+        "${home}/.var/app/com.microsoft.Edge/config/microsoft-edge"
+      ;;
+    vivaldi)
+      printf '%s\n' "${home}/.config/vivaldi" \
+        "${home}/Library/Application Support/Vivaldi" \
+        "${home}/.var/app/com.vivaldi.Vivaldi/config/vivaldi"
+      ;;
+    opera)
+      printf '%s\n' "${home}/.config/opera" \
+        "${home}/Library/Application Support/com.operasoftware.Opera" \
+        "${home}/.var/app/com.opera.Opera/config/opera"
+      ;;
   esac
 }
 
-naoko_cook_resolve_store() {
-  local browser="$1" p="" base="" cand=""
+naoko_cook_collect_ff_stores() {
+  local roots="$1" base="" cand="" p="" rel_list="" cnt=0
+  while IFS= read -r base || [[ -n "${base}" ]]; do
+    [[ -n "${base}" && -d "${base}" ]] || continue
+    for cand in "${base}"/Profiles/*/cookies.sqlite "${base}"/profiles/*/cookies.sqlite "${base}"/*/cookies.sqlite; do
+      p="$(naoko_cook_try_path "${cand}")" || continue
+      case "${p}" in
+        *.default-release*/cookies.sqlite) rel_list="${rel_list}${p}"$'\n' ;;
+        *) cnt=$((cnt + 1)); [[ "${cnt}" -le 16 ]] && printf '%s\n' "${p}" ;;
+      esac
+    done
+  done <<EOF_FFR
+${roots}
+EOF_FFR
+  [[ -n "${rel_list}" ]] && printf '%s' "${rel_list}"
+  return 0
+}
+
+naoko_cook_collect_chrome_stores() {
+  local roots="$1" base="" cand="" p="" def_list="" cnt=0
+  while IFS= read -r base || [[ -n "${base}" ]]; do
+    [[ -n "${base}" && -d "${base}" ]] || continue
+    for cand in "${base}"/Profile\ */Cookies "${base}"/Profile\ */Network/Cookies \
+                "${base}/Default/Cookies" "${base}/Default/Network/Cookies"; do
+      p="$(naoko_cook_try_path "${cand}")" || continue
+      case "${p}" in
+        */Default/*) def_list="${def_list}${p}"$'\n' ;;
+        *) cnt=$((cnt + 1)); [[ "${cnt}" -le 16 ]] && printf '%s\n' "${p}" ;;
+      esac
+    done
+  done <<EOF_CHR
+${roots}
+EOF_CHR
+  [[ -n "${def_list}" ]] && printf '%s' "${def_list}"
+  return 0
+}
+
+naoko_cook_resolve_stores() {
+  local browser="$1" p="" list=""
   case "${browser}" in
     lynx)
-      p="$(naoko_cook_try_path "${HOME:-}/.lynx_cookies")" && { printf '%s\n' "${p}"; return 0; }
+      for p in "${HOME:-}/.lynx_cookies" "${HOME:-}/lynx_cookies"; do
+        if p="$(naoko_cook_try_path "${p}")"; then list="${list}${p}"$'\n'; fi
+      done
       ;;
     safari)
       for p in "${HOME:-}/Library/Cookies/Cookies.binarycookies" \
                "${HOME:-}/Library/Containers/com.apple.Safari/Data/Library/Cookies/Cookies.binarycookies"; do
-        p="$(naoko_cook_try_path "${p}")" && { printf '%s\n' "${p}"; return 0; }
+        if p="$(naoko_cook_try_path "${p}")"; then list="${list}${p}"$'\n'; fi
       done
       ;;
     firefox|librewolf|waterfox)
-      while IFS= read -r base; do
-        while IFS= read -r cand; do
-          p="$(naoko_cook_try_path "${cand}")" && { printf '%s\n' "${p}"; return 0; }
-        done < <(compgen -G "${base}/Profiles/*.default*/cookies.sqlite" 2>/dev/null; compgen -G "${base}/profiles/*.default*/cookies.sqlite" 2>/dev/null; compgen -G "${base}/*.default*/cookies.sqlite" 2>/dev/null; true)
-      done < <(naoko_cook_ff_roots "${browser}")
+      list="$(naoko_cook_collect_ff_stores "$(naoko_cook_ff_roots "${browser}")")"
       ;;
     chrome|chromium|brave|edge|vivaldi|opera)
-      while IFS= read -r base; do
-        for p in "${base}/Default/Cookies" "${base}/Profile 1/Cookies" "${base}/Profile 2/Cookies"; do
-          p="$(naoko_cook_try_path "${p}")" && { printf '%s\n' "${p}"; return 0; }
-        done
-        while IFS= read -r cand; do
-          p="$(naoko_cook_try_path "${cand}")" && { printf '%s\n' "${p}"; return 0; }
-        done < <(compgen -G "${base}/Profile */Cookies" 2>/dev/null; true)
-      done < <(naoko_cook_chrome_dirs "${browser}")
+      list="$(naoko_cook_collect_chrome_stores "$(naoko_cook_chrome_dirs "${browser}")")"
       ;;
   esac
+  if [[ -n "${list}" ]]; then
+    printf '%s\n' "${list}" | LC_ALL=C awk 'NF > 0 && !seen[$0]++ && ++n <= 16 { print }'
+    return 0
+  fi
   printf 'ERR\tENOENT\tcookie_store_not_found_for_%s\n' "${browser}" >&2
   return 1
+}
+
+naoko_cook_resolve_store() {
+  local stores=""
+  stores="$(naoko_cook_resolve_stores "$1")" || return 1
+  printf '%s\n' "${stores}" | LC_ALL=C head -n 1
 }
 
 naoko_cook_extract_family() {
@@ -634,7 +806,7 @@ naoko_cook_extract_family() {
       naoko_cook_parse_netscape "${store}" > "${stage}" || return 1
       ;;
     safari)
-      LC_ALL=C od -An -v -tx1 "${store}" 2>/dev/null | LC_ALL=C awk "${_NAOKO_COOK_AWK_SAFARI}" > "${stage}" || return 1
+      naoko_cook_dump_safari "${store}" > "${stage}" || return 1
       ;;
     firefox|librewolf|waterfox)
       naoko_cook_dump_sqlite "${store}" "moz_cookies" | LC_ALL=C awk "${_NAOKO_COOK_AWK_FF_MAP}" > "${stage}" || return 1
@@ -687,29 +859,47 @@ naoko_cook_export_live_from_path() {
     printf 'ERR\tENOENT\tbrowser_cookie_store_missing:%s\n' "${browser}" >&2
     return 1
   }
-  local stage="${out_file}.rows" rc=0
-  : > "${stage}" || return 1
+  local sdir="" stage="" rc=0
+  sdir="$(naoko_core_mktemp_dir)" || return 1
+  stage="${sdir}/stage.rows"
   naoko_cook_extract_family "${browser}" "${store}" "${stage}" || rc=$?
   if [[ "${rc}" -ne 0 ]]; then
-    rm -f -- "${stage}"
+    naoko_core_cleanup_dir "${sdir}"
     return "${rc}"
   fi
-  if [[ ! -s "${stage}" ]]; then
-    naoko_core_log_warn "no cookies extracted from ${browser} store"
-  fi
-  naoko_core_atomic_write "${out_file}" 0600 < "${stage}" || { rm -f -- "${stage}"; return 1; }
-  rm -f -- "${stage}"
+  [[ -s "${stage}" ]] || naoko_core_log_warn "no cookies extracted from ${browser} store"
+  naoko_core_atomic_write "${out_file}" 0600 < "${stage}" || { naoko_core_cleanup_dir "${sdir}"; return 1; }
+  naoko_core_cleanup_dir "${sdir}"
   return 0
 }
 
 naoko_cook_export_live() {
-  local browser="$1" out_file="$2" store=""
+  local browser="$1" out_file="$2" stores="" store="" sdir="" merged="" one="" ok=0
   naoko_cook_valid_id "${browser}" || {
     printf 'ERR\tEINVAL\tunsupported_browser_id:%s\n' "${browser}" >&2
     return 1
   }
-  store="$(naoko_cook_resolve_store "${browser}")" || return 1
-  naoko_cook_export_live_from_path "${browser}" "${store}" "${out_file}"
+  stores="$(naoko_cook_resolve_stores "${browser}")" || return 1
+  sdir="$(naoko_core_mktemp_dir)" || return 1
+  merged="${sdir}/merged.rows"; one="${sdir}/one.rows"
+  : > "${merged}"
+  while IFS= read -r store || [[ -n "${store}" ]]; do
+    [[ -n "${store}" ]] || continue
+    if naoko_cook_extract_family "${browser}" "${store}" "${one}"; then
+      ok=$((ok + 1))
+      cat "${one}" >> "${merged}"
+    fi
+  done <<EOF_STORES
+${stores}
+EOF_STORES
+  if [[ "${ok}" -eq 0 ]]; then
+    naoko_core_cleanup_dir "${sdir}"
+    return 1
+  fi
+  [[ -s "${merged}" ]] || naoko_core_log_warn "no cookies extracted from ${browser} store"
+  naoko_core_atomic_write "${out_file}" 0600 < "${merged}" || { naoko_core_cleanup_dir "${sdir}"; return 1; }
+  naoko_core_cleanup_dir "${sdir}"
+  return 0
 }
 
 naoko_cook_wire() {
