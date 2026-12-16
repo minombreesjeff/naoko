@@ -102,7 +102,7 @@ function _nm_sinatra_h(n_papers, mu_lnc10, sig_p, max_iters,    lo, hi, mid, ite
   if (n_papers <= 0.0) { return 0.0 }
   if (sig_p <= 0.0) { sig_p = 0.90 }
   if (max_iters <= 0) { max_iters = 80 }
-  lo = 0.05
+  lo = _nm_min(1e-6, 0.5 * n_papers)
   hi = n_papers
   for (iter = 1; iter <= max_iters; iter++) {
     mid = 0.5 * (lo + hi)
@@ -197,9 +197,13 @@ function _nm_rng_poisson(lam,    lim, k, p, z_val) {
   return (z_val < 0) ? 0 : z_val
 }
 
-function _nm_shellsort(arr, n,    gap, i, j, tmp) {
-  gap = int(n / 2)
-  while (gap > 0) {
+function _nm_shellsort(arr, n,    gi, gap, i, j, tmp, G) {
+  G[1] = 44842; G[2] = 19930; G[3] = 8858; G[4] = 3937; G[5] = 1750
+  G[6] = 701; G[7] = 301; G[8] = 132; G[9] = 57; G[10] = 23
+  G[11] = 10; G[12] = 4; G[13] = 1
+  for (gi = 1; gi <= 13; gi++) {
+    gap = G[gi]
+    if (gap >= n) { continue }
     for (i = gap + 1; i <= n; i++) {
       tmp = arr[i]
       j = i
@@ -209,7 +213,6 @@ function _nm_shellsort(arr, n,    gap, i, j, tmp) {
       }
       arr[j] = tmp
     }
-    gap = (gap == 2) ? 1 : int(gap / 2.2)
   }
 }
 

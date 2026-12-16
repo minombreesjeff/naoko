@@ -52,20 +52,28 @@ function _nmod_superdomain(asjc,    id) {
 
 # Citation rank-order solver for h-index, g-index, i10-index, and total citations (requires lib/math.sh).
 readonly _NAOKO_MODELS_AWK_CITRANK='
-function _nmod_calc_h_g_i10(cits_arr, cnt, out_m,    i, val, h, g, cum, i10, tot) {
+function _nmod_calc_h_g_i10(cits_arr, cnt, out_m,    i, v, m, cv, k_hi, sum_hi, rank, h, g, cum, i10, tot, hist) {
   if (cnt <= 0) {
     out_m["h"] = 0; out_m["g"] = 0; out_m["i10"] = 0; out_m["sum"] = 0
     return
   }
-  _nm_shellsort(cits_arr, cnt)
-  h = 0; g = 0; cum = 0; i10 = 0; tot = 0
+  for (v = 0; v < cnt; v++) { hist[v] = 0 }
+  k_hi = 0; sum_hi = 0; i10 = 0; tot = 0
   for (i = 1; i <= cnt; i++) {
-    val = cits_arr[cnt - i + 1]
-    tot += val
-    cum += val
-    if (val >= i)     { h = i }
-    if (cum >= i * i) { g = i }
-    if (val >= 10)    { i10++ }
+    v = int(cits_arr[i])
+    if (v < 0) { v = 0 }
+    tot += v
+    if (v >= 10) { i10++ }
+    if (v >= cnt) { k_hi++; sum_hi += v } else { hist[v]++ }
+  }
+  rank = k_hi; h = k_hi; g = k_hi; cum = sum_hi
+  for (v = cnt - 1; v >= 0; v--) {
+    cv = hist[v]
+    for (m = 1; m <= cv; m++) {
+      rank++; cum += v
+      if (v >= rank) { h = rank }
+      if (cum >= rank * rank) { g = rank }
+    }
   }
   out_m["h"] = h; out_m["g"] = g; out_m["i10"] = i10; out_m["sum"] = tot
 }
@@ -420,7 +428,7 @@ naoko_model_gaussian_placements() {
     -v hf="${h_fut}" -v hor="${horizon_t}" "$(naoko_math_awk_kernel)"'
   BEGIN {
     split(ENVIRON["_NM_FROW"], F, "\t")
-    med_h = F[4] + 0.0; sig_lnh = F[5] + 0.0; infl = F[10] + 0.0; m_slope = F[12] + 0.0
+    med_h = F[4] + 0.0; sig_lnh = _nm_max(0.05, F[5] + 0.0); infl = F[10] + 0.0; m_slope = F[12] + 0.0
     mu_ln_now = log(_nm_max(1.0, med_h))
     med_h_fut = med_h * exp(infl * (hor + 0.0))
     mu_ln_fut = log(_nm_max(1.0, med_h_fut))
