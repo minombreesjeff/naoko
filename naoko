@@ -96,6 +96,49 @@ naoko_allowed_fields_csv() {
   } END { printf "%s\n", out }' "${NAOKO_CONFIG_FIELDS}"
 }
 
+naoko_validate_field_code() {
+  local raw="${1:-}" lc=""
+  case "${raw}" in
+    ''|*[!A-Za-z0-9_]*) naoko_core_log_err "Invalid --field: ${raw}"; return 1 ;;
+  esac
+  lc="$(printf '%s' "${raw}" | LC_ALL=C tr 'A-Z' 'a-z')"
+  if [[ "${lc}" == "auto" ]]; then
+    printf 'auto\n'
+    return 0
+  fi
+  if _NK_FLD="${lc}" LC_ALL=C awk -F '\t' '
+    !/^[[:space:]]*(#|$)/ && NF == 17 && $1 == ENVIRON["_NK_FLD"] { ok = 1; exit 0 }
+    END { exit (ok ? 0 : 1) }' "${NAOKO_CONFIG_FIELDS}"; then
+    printf '%s\n' "${lc}"
+    return 0
+  fi
+  naoko_core_log_err "Invalid --field: ${raw}"
+  return 1
+}
+
+naoko_validate_llm_engine() {
+  local raw="${1:-}" lc="" tbl=""
+  case "${raw}" in
+    ''|*[!A-Za-z0-9_]*) naoko_core_log_err "Invalid --engine: ${raw}"; return 1 ;;
+  esac
+  lc="$(printf '%s' "${raw}" | LC_ALL=C tr 'A-Z' 'a-z')"
+  tbl="$(naoko_json_query_table ".engines" "id,kind" "${NAOKO_CONFIG_ENGINES}" 2>/dev/null)" || {
+    naoko_core_log_err "Failed to load engine registry: ${NAOKO_CONFIG_ENGINES}"
+    return 1
+  }
+  if _NK_ENG="${lc}" LC_ALL=C awk -F '\t' '
+    $1 == ENVIRON["_NK_ENG"] && $2 == "llm_search" { ok = 1; exit 0 }
+    END { exit (ok ? 0 : 1) }' <<EOF_ENG
+${tbl}
+EOF_ENG
+  then
+    printf '%s\n' "${lc}"
+    return 0
+  fi
+  naoko_core_log_err "Invalid --engine: ${raw}"
+  return 1
+}
+
 naoko_compute_seed_hex() {
   local cid="$1" user_seed="$2" cname="${3:-}" ident="$1"
   case "${cid}" in
@@ -570,26 +613,26 @@ naoko_main() {
       -h|--help)        naoko_usage; return "${NAOKO_EXIT_OK}" ;;
       --version)        printf 'naoko %s\n' "${NAOKO_VERSION}"; return "${NAOKO_EXIT_OK}" ;;
       --cookie-help)    naoko_session_print_export_guide; return "${NAOKO_EXIT_OK}" ;;
-      -n|--name)        [[ $# -ge 2 ]] || return "${NAOKO_EXIT_USAGE}"; name_q="$2"; shift 2 ;;
-      --orcid)          [[ $# -ge 2 ]] || return "${NAOKO_EXIT_USAGE}"; orcid_q="$(naoko_core_validate_orcid "$2")" || return "${NAOKO_EXIT_USAGE}"; shift 2 ;;
-      --openalex)       [[ $# -ge 2 ]] || return "${NAOKO_EXIT_USAGE}"; oa_q="$(naoko_core_validate_openalex_id "$2")" || return "${NAOKO_EXIT_USAGE}"; shift 2 ;;
-      -a|--affiliation) [[ $# -ge 2 ]] || return "${NAOKO_EXIT_USAGE}"; aff_q="$2"; shift 2 ;;
-      -f|--field)       [[ $# -ge 2 ]] || return "${NAOKO_EXIT_USAGE}"; fld_q="$2"; shift 2 ;;
-      --country)        [[ $# -ge 2 ]] || return "${NAOKO_EXIT_USAGE}"; cc_q="$2"; shift 2 ;;
+      -n|--name)        [[ $# -ge 2 ]] && name_q="$(naoko_core_sanitize_name_query "$2")" || return "${NAOKO_EXIT_USAGE}"; shift 2 ;;
+      --orcid)          [[ $# -ge 2 ]] && orcid_q="$(naoko_core_validate_orcid "$2")" || return "${NAOKO_EXIT_USAGE}"; shift 2 ;;
+      --openalex)       [[ $# -ge 2 ]] && oa_q="$(naoko_core_validate_openalex_id "$2")" || return "${NAOKO_EXIT_USAGE}"; shift 2 ;;
+      -a|--affiliation) [[ $# -ge 2 ]] && aff_q="$(naoko_core_sanitize_text_arg "$2" 256)" || return "${NAOKO_EXIT_USAGE}"; shift 2 ;;
+      -f|--field)       [[ $# -ge 2 ]] && fld_q="$(naoko_validate_field_code "$2")" || return "${NAOKO_EXIT_USAGE}"; shift 2 ;;
+      --country)        [[ $# -ge 2 ]] && cc_q="$(naoko_core_validate_country_code "$2")" || return "${NAOKO_EXIT_USAGE}"; shift 2 ;;
       --from-file)      [[ $# -ge 2 ]] || return "${NAOKO_EXIT_USAGE}"; from_file="$2"; shift 2 ;;
       --save-snapshot)  [[ $# -ge 2 ]] || return "${NAOKO_EXIT_USAGE}"; save_snap="$2"; shift 2 ;;
       --from-snapshot)  [[ $# -ge 2 ]] || return "${NAOKO_EXIT_USAGE}"; from_snap="$2"; shift 2 ;;
-      --degree)         [[ $# -ge 2 ]] || return "${NAOKO_EXIT_USAGE}"; deg_q="$2"; shift 2 ;;
-      --prof-doc)       [[ $# -ge 2 ]] || return "${NAOKO_EXIT_USAGE}"; pdoc_q="$2"; shift 2 ;;
-      --honors)         [[ $# -ge 2 ]] || return "${NAOKO_EXIT_USAGE}"; hon_q="$2"; shift 2 ;;
+      --degree)         [[ $# -ge 2 ]] && deg_q="$(naoko_core_validate_cv_enum degree "$2")" || return "${NAOKO_EXIT_USAGE}"; shift 2 ;;
+      --prof-doc)       [[ $# -ge 2 ]] && pdoc_q="$(naoko_core_validate_cv_enum prof_doc "$2")" || return "${NAOKO_EXIT_USAGE}"; shift 2 ;;
+      --honors)         [[ $# -ge 2 ]] && hon_q="$(naoko_core_validate_cv_enum honors "$2")" || return "${NAOKO_EXIT_USAGE}"; shift 2 ;;
       --phd-year)       [[ $# -ge 2 ]] && naoko_core_validate_uint_range "$2" 1940 2100 || return "${NAOKO_EXIT_USAGE}"; py_q="$2"; shift 2 ;;
-      --board)          [[ $# -ge 2 ]] || return "${NAOKO_EXIT_USAGE}"; brd_q="$2"; shift 2 ;;
+      --board)          [[ $# -ge 2 ]] && brd_q="$(naoko_core_sanitize_text_arg "$2" 128)" || return "${NAOKO_EXIT_USAGE}"; shift 2 ;;
       --grants)         [[ $# -ge 2 ]] && naoko_core_validate_uint_range "$2" 0 500 || return "${NAOKO_EXIT_USAGE}"; gr_q="$2"; shift 2 ;;
       -y|--years)       [[ $# -ge 2 ]] && naoko_core_validate_uint_range "$2" 1 40 || return "${NAOKO_EXIT_USAGE}"; years_t="$2"; shift 2 ;;
       -k|--max-candidates) [[ $# -ge 2 ]] && naoko_core_validate_uint_range "$2" 1 32 || return "${NAOKO_EXIT_USAGE}"; max_k="$2"; shift 2 ;;
       --mc-runs)        [[ $# -ge 2 ]] && naoko_core_validate_uint_range "$2" 100 25000 || return "${NAOKO_EXIT_USAGE}"; mc_runs="$2"; shift 2 ;;
       --seed)           [[ $# -ge 2 ]] && naoko_core_validate_uint_range "$2" 0 2147483647 || return "${NAOKO_EXIT_USAGE}"; user_seed="$2"; shift 2 ;;
-      --engine)         [[ $# -ge 2 ]] || return "${NAOKO_EXIT_USAGE}"; forced_eng="$2"; shift 2 ;;
+      --engine)         [[ $# -ge 2 ]] && forced_eng="$(naoko_validate_llm_engine "$2")" || return "${NAOKO_EXIT_USAGE}"; shift 2 ;;
       --no-llm)         no_llm="1"; shift ;;
       --enable-browser-engines) browser_on="1"; shift ;;
       --user-agent)     [[ $# -ge 2 ]] || return "${NAOKO_EXIT_USAGE}"; u_ua="$2"; shift 2 ;;
@@ -606,8 +649,7 @@ naoko_main() {
     esac
   done
   case "${fmt}" in text|json|csv|tsv|xml) ;; *) naoko_core_log_err "Invalid --format: ${fmt}"; return "${NAOKO_EXIT_USAGE}" ;; esac
-  [[ -n "${name_q}" || -z "${pos_name}" ]] || name_q="${pos_name}"
-  [[ -z "${name_q}" ]] || name_q="$(naoko_core_sanitize_name_query "${name_q}")" || return "${NAOKO_EXIT_USAGE}"
+  [[ -n "${name_q}" || -z "${pos_name}" ]] || name_q="$(naoko_core_sanitize_name_query "${pos_name}")" || return "${NAOKO_EXIT_USAGE}"
   if [[ -z "${name_q}" && -z "${orcid_q}" && -z "${oa_q}" && -z "${from_file}" && -z "${from_snap}" ]]; then
     naoko_core_log_err "Specify a researcher name, --orcid, --openalex, --from-file, or --from-snapshot."
     return "${NAOKO_EXIT_USAGE}"

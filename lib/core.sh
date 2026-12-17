@@ -512,6 +512,73 @@ naoko_core_sanitize_name_query() {
   }
 }
 
+naoko_core_sanitize_text_arg() {
+  local raw="${1:-}" max_len="${2:-256}"
+  case "${max_len}" in ''|*[!0-9]*) return 1 ;; esac
+  [[ -n "${raw}" && "${#raw}" -le 1024 ]] || {
+    printf 'ERR\tEINVAL\ttext_arg_empty_or_too_long\n' >&2
+    return 1
+  }
+  _NC_TX="${raw}" LC_ALL=C awk -v cap="${max_len}" 'BEGIN {
+    s = ENVIRON["_NC_TX"]
+    for (i = 1; i <= 31; i++) { bad[sprintf("%c", i)] = 1 }
+    bad[sprintf("%c", 127)] = 1
+    n = length(s); out = ""
+    for (i = 1; i <= n; i++) {
+      c = substr(s, i, 1)
+      out = out ((c in bad) ? " " : c)
+    }
+    gsub(/[[:space:]]+/, " ", out); gsub(/^ +| +$/, "", out)
+    if (out == "" || length(out) > (cap + 0)) { exit 1 }
+    printf "%s\n", out
+  }' </dev/null || {
+    printf 'ERR\tEINVAL\tinvalid_or_empty_text_arg\n' >&2
+    return 1
+  }
+}
+
+naoko_core_validate_country_code() {
+  local raw="${1:-}"
+  case "${raw}" in
+    ''|*[[:cntrl:]]*) printf 'ERR\tEINVAL\tinvalid_country_code\n' >&2; return 1 ;;
+  esac
+  _NC_CC="${raw}" LC_ALL=C awk 'BEGIN {
+    s = toupper(ENVIRON["_NC_CC"])
+    gsub(/^ +| +$/, "", s)
+    if (s !~ /^[A-Z][A-Z]$/) { exit 1 }
+    printf "%s\n", s
+  }' </dev/null || {
+    printf 'ERR\tEINVAL\tinvalid_country_code\n' >&2
+    return 1
+  }
+}
+
+naoko_core_validate_cv_enum() {
+  local kind="${1:-}" raw="${2:-}" lc=""
+  case "${raw}" in
+    ''|*[[:cntrl:][:space:]]*) printf 'ERR\tEINVAL\tinvalid_cv_enum\n' >&2; return 1 ;;
+  esac
+  lc="$(printf '%s' "${raw}" | LC_ALL=C tr 'A-Z' 'a-z')"
+  case "${kind}:${lc}" in
+    degree:auto|prof_doc:auto|honors:auto) printf '\n' ;;
+    degree:phd)                    printf 'PhD\n' ;;
+    degree:md_phd)                 printf 'MD_PhD\n' ;;
+    degree:professional_doctorate) printf 'Professional_Doctorate\n' ;;
+    degree:msc)                    printf 'MSc\n' ;;
+    degree:bsc)                    printf 'BSc\n' ;;
+    degree:unknown)                printf 'unknown\n' ;;
+    prof_doc:md)                   printf 'MD\n' ;;
+    prof_doc:dvm)                  printf 'DVM\n' ;;
+    prof_doc:jd)                   printf 'JD\n' ;;
+    prof_doc:pharmd)               printf 'PharmD\n' ;;
+    prof_doc:dds)                  printf 'DDS\n' ;;
+    prof_doc:none|prof_doc:unknown) printf '%s\n' "${lc}" ;;
+    honors:summa_cum_laude|honors:cum_laude|honors:first_class_honors|honors:standard|honors:unknown)
+      printf '%s\n' "${lc}" ;;
+    *) printf 'ERR\tEINVAL\tinvalid_cv_enum:%s\n' "${kind}" >&2; return 1 ;;
+  esac
+}
+
 naoko_core_mktemp_dir() {
   local base_tmp="${TMPDIR:-/tmp}"
   base_tmp="${base_tmp%/}"
