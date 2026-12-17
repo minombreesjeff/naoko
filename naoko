@@ -352,20 +352,14 @@ naoko_assemble_live_batch() {
   while IFS= read -r line || [[ -n "${line}" ]]; do
     [[ -n "${line}" ]] || continue
     idx=$((idx + 1))
-    local aid="" eline="" base15="" raw_w="${work_dir}/raw_works_${idx}.tsv" split_list="" sp_f="" sub_i=0 n_sp=0
-    aid="$(printf '%s\n' "${line}" | cut -f1)"
+    local aid="" s_orc="" eline="" base15="" raw_w="${work_dir}/raw_works_${idx}.tsv" split_list="" sp_f="" sub_i=0 n_sp=0
+    aid="$(printf '%s\n' "${line}" | cut -f1)"; s_orc="$(printf '%s\n' "${line}" | cut -f3)"
     if ! naoko_fetch_works_for_author "${work_dir}" "${aid}" "${raw_w}" "${u_ua}" "${u_ck}" "${v_dir}"; then
       naoko_core_log_err "Retrieval failed while fetching works for candidate: ${aid}"
       return 1
     fi
     if [[ -n "${enr_tsv}" ]]; then
-      eline="$(_NK_ID="${aid}" _NK_IDX="${idx}" LC_ALL=C awk -F '\t' '
-        $1 == ENVIRON["_NK_ID"] { print; found=1; exit 0 }
-        NR == (ENVIRON["_NK_IDX"] + 0) { fallback=$0 }
-        END { if (!found && fallback != "") print fallback }' <<EOF_E
-${enr_tsv}
-EOF_E
-)"
+      eline="$(naoko_json_match_enrichment_row "${aid}" "${s_orc}" "${idx}" "${stubs_tsv}" "${enr_tsv}")"
     fi
     base15="$(naoko_merge_candidate_meta "${line}" "${eline}" "${fld_opt}" "${deg_opt}" "${pdoc_opt}" "${hon_opt}" "${py_opt}" "${brd_opt}" "${gr_opt}")"
     split_list="$(naoko_model_split_chimera "${raw_w}" "${work_dir}" "cand_${idx}_p")" || return 1

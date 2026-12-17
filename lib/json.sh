@@ -337,6 +337,23 @@ END {
 }
 '
 
+readonly _NAOKO_JSON_AWK_AID_NORM='
+function _nj_is_unk(val,    v) {
+  v = tolower(val); gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
+  return (v == "" || v == "unknown" || v == "none" || v == "null" || v == "n/a" || v == "openalex_id_or_unknown") ? 1 : 0
+}
+function _nj_norm_aid(val,    v) {
+  if (_nj_is_unk(val)) { return "unknown" }
+  v = val; gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
+  sub("^https?://(api\\.)?openalex\\.org/(authors/)?", "", v)
+  sub("^[Oo][Pp][Ee][Nn][Aa][Ll][Ee][Xx]:", "", v)
+  if (v ~ /^[Aa][0-9]+$/) { return toupper(v) }
+  if (v ~ /^[Ss]2:[0-9]+$/) { return "S2:" substr(v, 4) }
+  if (v ~ /^[Gg][Ss]:[A-Za-z0-9_-]+$/) { return "GS:" substr(v, 4) }
+  return v
+}
+'
+
 readonly _NAOKO_JSON_AWK_ENRICHMENT_NORM='
 function _nj_enum(val, allowed_re, fallback) {
   return (val ~ allowed_re) ? val : fallback
@@ -358,7 +375,7 @@ BEGIN {
   }
 }
 {
-  mid  = ($1 != "") ? $1 : "unknown"
+  mid  = _nj_norm_aid($1)
   fn   = ($2 != "") ? $2 : "unknown"
   orc  = ($3 ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9Xx]$/) ? toupper($3) : "unknown"
   aff  = ($4 != "") ? $4 : "unknown"
@@ -562,9 +579,56 @@ naoko_json_parse_enrichment_tsv() {
   raw_rows="$(printf '%s\n' "${clean_json}" | naoko_json_query_table ".candidates" \
     "matched_author_id,full_name,orcid,primary_affiliation,country_code,field_code,national_sector_code,highest_degree,professional_doctorate,degree_honors,phd_year,board_certification,academic_rank,pi_grants_count,disambiguation_confidence" -)" || return 1
   [[ -n "${raw_rows}" ]] || return 0
-  _NJ_ALLOWED_FIELDS="${allowed_flds}" LC_ALL=C awk "${_NAOKO_JSON_AWK_ENRICHMENT_NORM}" <<EOF_ROWS
+  _NJ_ALLOWED_FIELDS="${allowed_flds}" LC_ALL=C awk "${_NAOKO_JSON_AWK_AID_NORM}${_NAOKO_JSON_AWK_ENRICHMENT_NORM}" <<EOF_ROWS
 ${raw_rows}
 EOF_ROWS
+}
+
+naoko_json_match_enrichment_row() {
+  local aid="${1:-}" s_orc="${2:-}" idx="${3:-1}" stubs_tsv="${4:-}" enr_tsv="${5:-}"
+  [[ -n "${aid}" && -n "${enr_tsv}" ]] || return 0
+  case "${idx}" in ''|*[!0-9]*) return 1 ;; esac
+  _NJ_ID="${aid}" _NJ_ORC="${s_orc}" _NJ_IDX="${idx}" _NJ_STUBS="${stubs_tsv}" \
+    LC_ALL=C awk -F '\t' "${_NAOKO_JSON_AWK_AID_NORM}"'
+  function _nj_clean_orc(o,    u) {
+    if (_nj_is_unk(o)) { return "" }
+    u = toupper(o); gsub(/^[[:space:]]+|[[:space:]]+$/, "", u)
+    sub("^HTTPS?://ORCID\\.ORG/", "", u)
+    return u
+  }
+  BEGIN {
+    tid = _nj_norm_aid(ENVIRON["_NJ_ID"])
+    torc = _nj_clean_orc(ENVIRON["_NJ_ORC"])
+    tidx = ENVIRON["_NJ_IDX"] + 0
+    ns = split(ENVIRON["_NJ_STUBS"], S, "\n")
+    for (i = 1; i <= ns; i++) {
+      if (split(S[i], F, "\t") >= 3) {
+        so = _nj_clean_orc(F[3])
+        if (so != "") { st_orc[so] = 1 }
+      }
+    }
+  }
+  NF >= 3 {
+    eid = _nj_norm_aid($1)
+    if (tid != "unknown" && (eid == tid || (tid ~ /^S2:[0-9]+$/ && eid ~ /^[0-9]+$/ && ("S2:" eid) == tid))) {
+      print; found = 1; exit 0
+    }
+    if (eid != "unknown") { next }
+    eorc = _nj_clean_orc($3)
+    if (torc != "" && eorc != "" && eorc == torc && orc_fb == "") { orc_fb = $0 }
+    if (NR == tidx && pos_fb == "") {
+      if (torc != "" && eorc != "" && eorc != torc) { next }
+      if (torc == "" && eorc != "" && (eorc in st_orc)) { next }
+      pos_fb = $0
+    }
+  }
+  END {
+    if (found) { exit 0 }
+    if (orc_fb != "") { print orc_fb }
+    else if (pos_fb != "") { print pos_fb }
+  }' <<EOF_ENR
+${enr_tsv}
+EOF_ENR
 }
 
 naoko_json_build_llm_payload() {
