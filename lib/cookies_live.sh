@@ -792,11 +792,11 @@ naoko_cook_pbkdf2_sha1_16() {
   [[ "${iters}" -ge 1 && "${iters}" -le 20000 ]] || return 1
   out="$(_NCK_PW="${pw}" _NCK_SALT="${salt}" LC_ALL=C awk -v iters="${iters}" \
     "${_NAOKO_COOK_AWK_PBKDF2}" </dev/null)" || {
-    printf 'ERR\tEDECRYPT\tpbkdf2_failed\n' >&2
+    naoko_core_log_err "pbkdf2_failed"
     return 1
   }
-  case "${out}" in ''|*[!0-9a-f]*) printf 'ERR\tEDECRYPT\tpbkdf2_failed\n' >&2; return 1 ;; esac
-  [[ "${#out}" -eq 32 ]] || { printf 'ERR\tEDECRYPT\tpbkdf2_failed\n' >&2; return 1; }
+  case "${out}" in ''|*[!0-9a-f]*) naoko_core_log_err "pbkdf2_failed"; return 1 ;; esac
+  [[ "${#out}" -eq 32 ]] || { naoko_core_log_err "pbkdf2_failed"; return 1; }
   printf '%s' "${out}"
 }
 
@@ -826,7 +826,7 @@ naoko_cook_chrome_key() {
     fi
   fi
   [[ -n "${hex}" ]] || hex="$(naoko_cook_pbkdf2_sha1_16 "peanuts" "saltysalt" 1)" || return 1
-  [[ "${#hex}" -eq 32 ]] || { printf 'ERR\tEDECRYPT\tbad_key_length\n' >&2; return 1; }
+  [[ "${#hex}" -eq 32 ]] || { naoko_core_log_err "bad_key_length"; return 1; }
   printf '%s' "${hex}"
 }
 
@@ -837,7 +837,7 @@ naoko_cook_decrypt_blob() {
   out="$(_NCK_HEXBLOB="${hex}" _NCK_K1="${key_hex}" _NCK_K2="" LC_ALL=C awk \
     -v mode="single" -v db_ver="${db_ver}" "${_NAOKO_COOK_AWK_AES_CBC}" </dev/null)" || rc=$?
   if [[ "${rc}" -eq 8 ]]; then
-    printf 'WARN\tEDECRYPT\tchrome_v20_appbound_not_supported\n' >&2
+    naoko_core_log_warn "chrome_v20_appbound_not_supported"
     return 1
   fi
   [[ "${rc}" -eq 0 ]] || return 1
@@ -866,7 +866,7 @@ naoko_cook_dump_sqlite() {
   [[ -f "${db}" && -r "${db}" && ! -L "${db}" ]] || return 1
   fsize="$(LC_ALL=C wc -c < "${db}" | tr -d '[:space:]')"
   [[ "${fsize}" -le "${NAOKO_COOK_MAX_DB_BYTES}" ]] || {
-    printf 'ERR\tES5\tcookie_db_exceeds_cap\n' >&2
+    naoko_core_log_err "cookie_db_exceeds_cap"
     return 1
   }
   LC_ALL=C od -An -v -tx1 "${db}" 2>/dev/null \
@@ -878,7 +878,7 @@ naoko_cook_dump_safari() {
   [[ -f "${store}" && -r "${store}" && ! -L "${store}" ]] || return 1
   fsize="$(LC_ALL=C wc -c < "${store}" | tr -d '[:space:]')"
   [[ "${fsize}" -le "${NAOKO_COOK_MAX_DB_BYTES}" ]] || {
-    printf 'ERR\tES5\tcookie_db_exceeds_cap\n' >&2
+    naoko_core_log_err "cookie_db_exceeds_cap"
     return 1
   }
   LC_ALL=C od -An -v -tx1 "${store}" 2>/dev/null | LC_ALL=C awk "${_NAOKO_COOK_AWK_SAFARI}"
@@ -889,7 +889,7 @@ naoko_cook_parse_netscape() {
   [[ -f "${src}" && -r "${src}" && ! -L "${src}" ]] || return 1
   fsize="$(LC_ALL=C wc -c < "${src}" | tr -d '[:space:]')"
   [[ "${fsize}" -le "${NAOKO_COOK_MAX_DB_BYTES}" ]] || {
-    printf 'ERR\tES5\tcookie_db_exceeds_cap\n' >&2
+    naoko_core_log_err "cookie_db_exceeds_cap"
     return 1
   }
   LC_ALL=C tr -d '\000' < "${src}" | LC_ALL=C awk -F '\t' '
@@ -1036,7 +1036,7 @@ naoko_cook_resolve_stores() {
     printf '%s\n' "${list}" | LC_ALL=C awk 'NF > 0 && !seen[$0]++ && ++n <= 16 { print }'
     return 0
   fi
-  printf 'ERR\tENOENT\tcookie_store_not_found_for_%s\n' "${browser}" >&2
+  naoko_core_log_err "cookie_store_not_found_for_${browser}"
   return 1
 }
 
@@ -1088,48 +1088,57 @@ naoko_cook_chrome_finalize() {
     "${_NAOKO_COOK_AWK_AES_CBC}" < "${raw}" > "${stage}" || rc=$?
   if [[ -f "${v20_f}" ]]; then
     rm -f -- "${v20_f}"
-    printf 'WARN\tEDECRYPT\tchrome_v20_appbound_not_supported\n' >&2
+    naoko_core_log_warn "chrome_v20_appbound_not_supported"
   fi
   return "${rc}"
 }
 
 naoko_cook_export_live_from_path() {
-  local browser="$1" store="$2" out_file="$3"
+  local browser="$1" store="$2" out_file="$3" quiet="${4:-0}"
   naoko_cook_valid_id "${browser}" || {
-    printf 'ERR\tEINVAL\tunsupported_browser_id:%s\n' "${browser}" >&2
+    naoko_core_log_err "unsupported_browser_id:${browser}"
     return 1
   }
   [[ -n "${store}" && -f "${store}" && -r "${store}" && ! -L "${store}" ]] || {
-    printf 'ERR\tENOENT\tbrowser_cookie_store_missing:%s\n' "${browser}" >&2
+    naoko_core_log_err "browser_cookie_store_missing:${browser}"
     return 1
   }
-  local sdir="" stage="" rc=0
+  local sdir="" stage="" wlog="" rc=0
   sdir="$(naoko_core_mktemp_dir)" || return 1
-  stage="${sdir}/stage.rows"
-  naoko_cook_extract_family "${browser}" "${store}" "${stage}" || rc=$?
+  stage="${sdir}/stage.rows"; wlog="${sdir}/warn.log"
+  naoko_cook_extract_family "${browser}" "${store}" "${stage}" 2>"${wlog}" || rc=$?
   if [[ "${rc}" -ne 0 ]]; then
+    [[ -s "${wlog}" ]] && cat "${wlog}" >&2
     naoko_core_cleanup_dir "${sdir}"
     return "${rc}"
   fi
-  [[ -s "${stage}" ]] || naoko_core_log_warn "no cookies extracted from ${browser} store"
-  naoko_core_atomic_write "${out_file}" 0600 < "${stage}" || { naoko_core_cleanup_dir "${sdir}"; return 1; }
+  if [[ "${quiet}" != "1" ]]; then
+    LC_ALL=C awk '/^\[WARN\] / && !seen[$0]++ { print }' "${wlog}" >&2
+    [[ -s "${stage}" ]] || naoko_core_log_warn "no cookies extracted from ${browser} store"
+  fi
+  naoko_core_atomic_write "${out_file}" 0600 < "${stage}" 2>/dev/null || {
+    naoko_core_log_err "cookie_scratch_write_failed"
+    naoko_core_cleanup_dir "${sdir}"
+    return 1
+  }
   naoko_core_cleanup_dir "${sdir}"
   return 0
 }
 
 naoko_cook_export_live() {
-  local browser="$1" out_file="$2" stores="" store="" sdir="" merged="" one="" ok=0
+  local browser="$1" out_file="$2" quiet="${3:-0}"
+  local stores="" store="" sdir="" merged="" one="" wlog="" ok=0
   naoko_cook_valid_id "${browser}" || {
-    printf 'ERR\tEINVAL\tunsupported_browser_id:%s\n' "${browser}" >&2
+    naoko_core_log_err "unsupported_browser_id:${browser}"
     return 1
   }
   stores="$(naoko_cook_resolve_stores "${browser}")" || return 1
   sdir="$(naoko_core_mktemp_dir)" || return 1
-  merged="${sdir}/merged.rows"; one="${sdir}/one.rows"
-  : > "${merged}"
+  merged="${sdir}/merged.rows"; one="${sdir}/one.rows"; wlog="${sdir}/warn.log"
+  : > "${merged}"; : > "${wlog}"
   while IFS= read -r store || [[ -n "${store}" ]]; do
     [[ -n "${store}" ]] || continue
-    if naoko_cook_extract_family "${browser}" "${store}" "${one}"; then
+    if naoko_cook_extract_family "${browser}" "${store}" "${one}" 2>>"${wlog}"; then
       ok=$((ok + 1))
       cat "${one}" >> "${merged}"
     fi
@@ -1137,26 +1146,42 @@ naoko_cook_export_live() {
 ${stores}
 EOF_STORES
   if [[ "${ok}" -eq 0 ]]; then
+    [[ -s "${wlog}" ]] && cat "${wlog}" >&2
     naoko_core_cleanup_dir "${sdir}"
     return 1
   fi
-  [[ -s "${merged}" ]] || naoko_core_log_warn "no cookies extracted from ${browser} store"
-  naoko_core_atomic_write "${out_file}" 0600 < "${merged}" || { naoko_core_cleanup_dir "${sdir}"; return 1; }
+  if [[ "${quiet}" != "1" ]]; then
+    LC_ALL=C awk '/^\[WARN\] / && !seen[$0]++ { print }' "${wlog}" >&2
+    [[ -s "${merged}" ]] || naoko_core_log_warn "no cookies extracted from ${browser} store"
+  fi
+  naoko_core_atomic_write "${out_file}" 0600 < "${merged}" 2>/dev/null || {
+    naoko_core_log_err "cookie_scratch_write_failed"
+    naoko_core_cleanup_dir "${sdir}"
+    return 1
+  }
   naoko_core_cleanup_dir "${sdir}"
   return 0
 }
 
 naoko_cook_wire() {
   local browser="$1" tmp_dir="$2" quiet="$3" existing_ck="$4"
-  local jar_path="${tmp_dir}/live_cookies.txt"
+  local jar_path="${tmp_dir}/live_cookies.txt" err_f="${tmp_dir}/live_cookies.err" line=""
   if [[ -n "${existing_ck}" ]]; then
     naoko_core_log_err "--from-browser and --cookie-file are mutually exclusive."
     return "${NAOKO_EXIT_USAGE}"
   fi
-  if ! naoko_cook_export_live "${browser}" "${jar_path}"; then
+  if ! naoko_cook_export_live "${browser}" "${jar_path}" "${quiet}" 2>"${err_f}"; then
+    while IFS= read -r line || [[ -n "${line}" ]]; do
+      [[ -n "${line}" ]] && naoko_core_log_debug "${line#\[ERROR\] }"
+    done < "${err_f}"
+    rm -f -- "${err_f}"
     naoko_core_log_err "Live browser cookie import failed for: ${browser}"
     return "${NAOKO_EXIT_RUNTIME}"
   fi
+  if [[ "${quiet}" != "1" && -s "${err_f}" ]]; then
+    cat "${err_f}" >&2
+  fi
+  rm -f -- "${err_f}"
   [[ "${quiet}" == "1" ]] || naoko_core_log_info "Imported live browser cookies (read-only): ${browser}"
   printf '%s\n' "${jar_path}"
 }

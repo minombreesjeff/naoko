@@ -381,10 +381,14 @@ naoko_core_redact_msg() {
   local msg="${1:-}"
   _NC_MSG="${msg}" LC_ALL=C awk 'BEGIN {
     sq = sprintf("%c", 39)
+    val_re = "(\"([^\"\\\\]|\\\\.)*\"|" sq "[^" sq "]*" sq "|(\\\\.|[^&[:space:]\"" sq "])+)"
     s = ENVIRON["_NC_MSG"]
     gsub(/Bearer [A-Za-z0-9._~+\/=-]+/, "Bearer [REDACTED]", s)
     gsub(/sk-[A-Za-z0-9._-]+/, "sk-[REDACTED]", s)
-    gsub("[Aa][Pp][Ii][_-]?[Kk][Ee][Yy][[:space:]]*[=:][[:space:]]*(\"[^\"]*\"|" sq "[^" sq "]*" sq "|[^&[:space:]\"" sq "]+)", "api_key=[REDACTED]", s)
+    gsub(/tvly-[A-Za-z0-9._-]+/, "tvly-[REDACTED]", s)
+    gsub(/pplx-[A-Za-z0-9._-]+/, "pplx-[REDACTED]", s)
+    gsub("[Aa][Pp][Ii][_-]?[Kk][Ee][Yy][[:space:]]*[=:][[:space:]]*" val_re, "api_key=[REDACTED]", s)
+    gsub("[Xx]-[Ss][Uu][Bb][Ss][Cc][Rr][Ii][Pp][Tt][Ii][Oo][Nn]-[Tt][Oo][Kk][Ee][Nn][[:space:]]*[=:][[:space:]]*" val_re, "x-subscription-token=[REDACTED]", s)
     gsub(/[Cc][Oo][Oo][Kk][Ii][Ee][[:space:]]*[=:][[:space:]]*("([^"\\]|\\.)*"|[^\r\n"]+)/, "cookie=[REDACTED]", s)
     printf "%s\n", s
   }' </dev/null
