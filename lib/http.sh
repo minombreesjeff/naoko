@@ -291,8 +291,9 @@ EOF_IPS
 }
 
 naoko_http_expand_url() {
-  local tmpl="${1:-}"
+  local tmpl="${1:-}" sort_raw="${10:-cited_by_count:desc}"
   local q_enc="" tid_enc="" aid_enc="" orc_enc="" mod_enc=""
+  case "${sort_raw}" in ''|*[!A-Za-z0-9_:-]*) sort_raw="cited_by_count:desc" ;; esac
   q_enc="$(naoko_http_urlencode "${2:-}")"
   tid_enc="$(naoko_http_urlencode "${3:-}")"
   aid_enc="$(naoko_http_urlencode "${4:-}")"
@@ -300,7 +301,7 @@ naoko_http_expand_url() {
   mod_enc="$(naoko_http_urlencode "${6:-}")"
   _NH_T="${tmpl}" _NH_Q="${q_enc}" _NH_TID="${tid_enc}" _NH_AID="${aid_enc}" \
     _NH_ORC="${orc_enc}" _NH_MOD="${mod_enc}" _NH_PP="${7:-25}" \
-    _NH_PG="${8:-1}" _NH_OFF="${9:-0}" LC_ALL=C awk '
+    _NH_PG="${8:-1}" _NH_OFF="${9:-0}" _NH_SRT="${sort_raw}" LC_ALL=C awk '
   function _rep(src, tok, val,    p) {
     while ((p = index(src, tok)) > 0) {
       src = substr(src, 1, p - 1) val substr(src, p + length(tok))
@@ -317,6 +318,7 @@ naoko_http_expand_url() {
     u = _rep(u, "{per_page}", ENVIRON["_NH_PP"])
     u = _rep(u, "{page}", ENVIRON["_NH_PG"])
     u = _rep(u, "{offset}", ENVIRON["_NH_OFF"])
+    u = _rep(u, "{sort}", ENVIRON["_NH_SRT"])
     printf "%s\n", u
   }' </dev/null
 }
@@ -513,8 +515,8 @@ naoko_http_execute_engine() {
   if naoko_http_is_env_ident "${menv}" && [[ -n "${!menv:-}" ]]; then
     model_val="${!menv}"
   fi
-  local offset=$(( (page - 1) * ppage )) full_url="" sess_cfg=""
-  full_url="$(naoko_http_expand_url "${utmpl}" "${query_str}" "${target_id}" "${author_id}" "${orcid_id}" "${model_val}" "${ppage}" "${page}" "${offset}")" || return 1
+  local sort_by="${13:-cited_by_count:desc}" offset=$(( (page - 1) * ppage )) full_url="" sess_cfg=""
+  full_url="$(naoko_http_expand_url "${utmpl}" "${query_str}" "${target_id}" "${author_id}" "${orcid_id}" "${model_val}" "${ppage}" "${page}" "${offset}" "${sort_by}")" || return 1
   sess_cfg="$(naoko_session_build_curl_config "${def_ua}" "${al_ua}" "${al_ck}" "${host}" "${argv_ua}" "${argv_cookie}" "${vault_dir}")" || return 1
 
   naoko_http_send "${method}" "${full_url}" "${host}" "${allowed_nl}" "${acc}" "${ctype}" \

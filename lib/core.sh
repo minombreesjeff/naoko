@@ -61,15 +61,18 @@ END {
 readonly _NAOKO_CORE_AWK_OA_WORKS='
 BEGIN {
   FS = "\t"; tid = toupper(ENVIRON["_NC_AID"]); sub("^HTTPS?://OPENALEX\\.ORG/", "", tid)
-  max_i = -1
+  emeta = (ENVIRON["_NC_EMIT_META"] == "1") ? 1 : 0; max_i = -1; meta_cnt = 0
 }
 NF >= 3 {
   p = $1; v = ($2 == "null") ? "" : substr($0, length($1) + length($2) + 3)
   gsub(/\\[ntr]/, " ", v); gsub(/\\\\/, "\\", v)
+  if (p == ".meta.count") { meta_cnt = (v ~ /^[0-9]+$/) ? (v + 0) : 0; next }
   if (substr(p, 1, 9) != ".results[") { next }
   rest = substr(p, 10); rb = index(rest, "]")
   if (rb <= 1) { next }
-  idx = substr(rest, 1, rb - 1) + 0; subp = substr(rest, rb + 2)
+  idx_s = substr(rest, 1, rb - 1)
+  if (idx_s !~ /^[0-9]+$/ || length(idx_s) > 4) { next }
+  idx = idx_s + 0; subp = substr(rest, rb + 2)
   if (idx > max_i) { max_i = idx }
   if (subp == "id") { sub("^https?://openalex\\.org/", "", v); W_ID[idx] = v }
   else if (subp == "publication_year") { W_YR[idx] = v + 0 }
@@ -97,6 +100,14 @@ NF >= 3 {
   }
 }
 END {
+  if (emeta) {
+    raw_cnt = (max_i >= 0) ? (max_i + 1) : 0
+    min_c = (max_i >= 0) ? (W_CT[0] + 0) : 0
+    for (i = 1; i <= max_i; i++) {
+      if ((W_CT[i] + 0) < min_c) { min_c = W_CT[i] + 0 }
+    }
+    printf "#META\t%d\t%d\t%d\n", raw_cnt, meta_cnt, min_c
+  }
   for (i = 0; i <= max_i; i++) {
     if (W_ID[i] == "" || W_YR[i] < 1900) { continue }
     lead = 0; coa = ""; n_coa = 0
@@ -148,14 +159,21 @@ END {
 '
 
 readonly _NAOKO_CORE_AWK_S2_PAPERS='
-BEGIN { FS = "\t"; tid = ENVIRON["_NC_AID"]; sub(/^S2:/, "", tid); max_i = -1 }
+BEGIN {
+  FS = "\t"; tid = ENVIRON["_NC_AID"]; sub(/^S2:/, "", tid)
+  emeta = (ENVIRON["_NC_EMIT_META"] == "1") ? 1 : 0
+  pg = (ENVIRON["_NC_PG"] ~ /^[0-9]+$/) ? (ENVIRON["_NC_PG"] + 0) : 1
+  max_i = -1
+}
 NF >= 3 {
   p = $1; v = ($2 == "null") ? "" : substr($0, length($1) + length($2) + 3)
   gsub(/\\[ntr]/, " ", v); gsub(/\\\\/, "\\", v)
   if (substr(p, 1, 6) != ".data[") { next }
   rest = substr(p, 7); rb = index(rest, "]")
   if (rb <= 1) { next }
-  idx = substr(rest, 1, rb - 1) + 0; subp = substr(rest, rb + 2)
+  idx_s = substr(rest, 1, rb - 1)
+  if (idx_s !~ /^[0-9]+$/ || length(idx_s) > 4) { next }
+  idx = idx_s + 0; subp = substr(rest, rb + 2)
   if (idx > max_i) { max_i = idx }
   if (subp == "paperId") { W_ID[idx] = v }
   else if (subp == "year") { W_YR[idx] = v + 0 }
@@ -174,6 +192,7 @@ NF >= 3 {
   }
 }
 END {
+  if (emeta) { printf "#META\t%d\n", (max_i >= 0 ? max_i + 1 : 0) }
   for (i = 0; i <= max_i; i++) {
     if (W_YR[i] < 1900) { continue }
     amax = W_AMAX[i] + 0; lead = 0; coa = ""
@@ -183,7 +202,7 @@ END {
       if (anm != "" && k < 12) { gsub(/\|/, " ", anm); coa = (coa == "") ? anm : (coa "|" anm) }
     }
     printf "%s\t%d\t%d\t%s\t%s\t%d\t0\t%s\t%s\n",
-      (W_ID[i] != "" ? W_ID[i] : "s2_" i), W_YR[i], W_CT[i] + 0,
+      (W_ID[i] != "" ? W_ID[i] : ("s2_p" pg "_" i)), W_YR[i], W_CT[i] + 0,
       (W_TY[i] != "" ? W_TY[i] : "article"), W_VN[i], lead, W_TI[i], coa
   }
 }
@@ -656,7 +675,9 @@ naoko_core_openalex_authors_to_stubs() {
 naoko_core_openalex_works_to_tsv() {
   local json_file="${1:-}"
   local target_author_id="${2:-}"
-  naoko_json_flatten "${json_file}" | _NC_AID="${target_author_id}" LC_ALL=C awk "${_NAOKO_CORE_AWK_OA_WORKS}"
+  local emit_meta="${3:-0}"
+  naoko_json_flatten "${json_file}" \
+    | _NC_AID="${target_author_id}" _NC_EMIT_META="${emit_meta}" LC_ALL=C awk "${_NAOKO_CORE_AWK_OA_WORKS}"
 }
 
 naoko_core_s2_authors_to_stubs() {
@@ -667,7 +688,9 @@ naoko_core_s2_authors_to_stubs() {
 naoko_core_s2_papers_to_tsv() {
   local json_file="${1:-}"
   local target_author_id="${2:-}"
-  naoko_json_flatten "${json_file}" | _NC_AID="${target_author_id}" LC_ALL=C awk "${_NAOKO_CORE_AWK_S2_PAPERS}"
+  local emit_meta="${3:-0}" page_idx="${4:-1}"
+  naoko_json_flatten "${json_file}" \
+    | _NC_AID="${target_author_id}" _NC_EMIT_META="${emit_meta}" _NC_PG="${page_idx}" LC_ALL=C awk "${_NAOKO_CORE_AWK_S2_PAPERS}"
 }
 
 naoko_core_interpolate_prompt() {

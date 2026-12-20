@@ -127,7 +127,7 @@
       "priority": 10,
       "method": "GET",
       "host": "api.openalex.org",
-      "url_template": "https://api.openalex.org/works?filter=author.id:{author_id_urlencoded}&per-page={per_page}&page={page}&sort=cited_by_count:desc",
+      "url_template": "https://api.openalex.org/works?filter=author.id:{author_id_urlencoded}&per-page={per_page}&page={page}&sort={sort}",
       "accept_header": "application/json",
       "content_type": "",
       "auth_mode": "optional_header",
@@ -142,7 +142,7 @@
       "max_bytes": 4194304,
       "max_retries": 3,
       "max_pages": 5,
-      "per_page": 100,
+      "per_page": 200,
       "response_extract_path": ".results[]",
       "allow_custom_ua": false,
       "allow_custom_cookies": false

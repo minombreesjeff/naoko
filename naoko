@@ -250,40 +250,108 @@ EOF_GS
 naoko_fetch_works_for_author() {
   local work_dir="$1" author_id="$2" out_works="$3" u_ua="$4" u_ck="$5" v_dir="$6"
   : > "${out_works}"
-  local page=1 max_p=3 resp="" chunk="" cnt=0 rc=0
   case "${author_id}" in
-    GS:*)
-      return 0
-      ;;
-    S2:*)
-      local s2_id="${author_id#S2:}"
-      resp="${work_dir}/s2_works_${s2_id}.json"
-      naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "semanticscholar_author_papers" "${resp}" "" "" "${s2_id}" "" 1 "" "${u_ua}" "${u_ck}" "${v_dir}" 2>/dev/null || rc=$?
-      if [[ "${rc}" -eq 0 ]]; then
-        naoko_core_s2_papers_to_tsv "${resp}" "${author_id}" > "${out_works}" 2>/dev/null || rc=$?
-      fi
-      ;;
-    *)
-      while [[ "${page}" -le "${max_p}" ]]; do
-        resp="${work_dir}/oa_works_${author_id}_p${page}.json"
-        naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "openalex_works" "${resp}" "" "" "${author_id}" "" "${page}" "" "${u_ua}" "${u_ck}" "${v_dir}" 2>/dev/null || rc=$?
-        if [[ "${rc}" -ne 0 ]]; then
-          break
-        fi
-        chunk="$(naoko_core_openalex_works_to_tsv "${resp}" "${author_id}" 2>/dev/null)" || { rc=$?; break; }
-        [[ -n "${chunk}" ]] || break
-        printf '%s\n' "${chunk}" >> "${out_works}"
-        cnt="$(printf '%s\n' "${chunk}" | wc -l | tr -d '[:space:]')"
-        [[ "${cnt}" -ge 100 ]] || break
-        page=$((page + 1))
-      done
-      ;;
+    GS:*) return 0 ;;
   esac
+  local resp="${work_dir}/works_page.json" raw_stream="" rc=0
+  case "${author_id}" in
+    S2:*) raw_stream="$(naoko_fetch_s2_works "${resp}" "${author_id}" "${u_ua}" "${u_ck}" "${v_dir}")" || rc=$? ;;
+    *)    raw_stream="$(naoko_fetch_oa_works "${resp}" "${author_id}" "${u_ua}" "${u_ck}" "${v_dir}")" || rc=$? ;;
+  esac
+  rm -f -- "${resp}"
   if [[ "${rc}" -ne 0 ]]; then
     : > "${out_works}"
     return 1
   fi
+  [[ -n "${raw_stream}" ]] || return 0
+  naoko_dedup_works_tsv > "${out_works}" <<EOF_WRAW
+${raw_stream}
+EOF_WRAW
+}
+
+naoko_engine_page_caps() {
+  local eng_id="$1" erow="" max_p="" per_p=""
+  erow="$(naoko_http_load_engine_row "${NAOKO_CONFIG_ENGINES}" "${eng_id}" 2>/dev/null || true)"
+  max_p="$(printf '%s\n' "${erow}" | cut -f21)"
+  per_p="$(printf '%s\n' "${erow}" | cut -f22)"
+  naoko_core_validate_uint_range "${max_p}" 1 20 || max_p=5
+  naoko_core_validate_uint_range "${per_p}" 1 1000 || per_p=100
+  printf '%s\t%s\n' "${max_p}" "${per_p}"
+}
+
+naoko_dedup_works_tsv() {
+  LC_ALL=C awk -F '\t' -v cap="${NAOKO_MODEL_MAX_WORKS}" '
+    /^#META\t/ { next }
+    NF >= 6 && $1 != "" && !seen[$1]++ {
+      n++
+      if (n <= (cap + 0)) { print }
+    }'
+}
+
+naoko_fetch_s2_works() {
+  local resp="$1" author_id="$2" u_ua="$3" u_ck="$4" v_dir="$5"
+  local s2_id="${author_id#S2:}" caps="" max_p=5 per_p=100 page=1 chunk="" mline="" raw_cnt=0
+  caps="$(naoko_engine_page_caps "semanticscholar_author_papers")"
+  max_p="${caps%%$'\t'*}"; per_p="${caps#*$'\t'}"
+  while [[ "${page}" -le "${max_p}" ]]; do
+    naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "semanticscholar_author_papers" \
+      "${resp}" "" "" "${s2_id}" "" "${page}" "" "${u_ua}" "${u_ck}" "${v_dir}" 2>/dev/null || return 1
+    chunk="$(naoko_core_s2_papers_to_tsv "${resp}" "${author_id}" 1 "${page}" 2>/dev/null)" || return 1
+    mline="${chunk%%$'\n'*}"
+    raw_cnt="${mline#*$'\t'}"
+    printf '%s\n' "${chunk}"
+    [[ "${raw_cnt}" -ge "${per_p}" ]] || break
+    page=$((page + 1))
+  done
   return 0
+}
+
+naoko_fetch_oa_page() {
+  local resp="$1" author_id="$2" page="$3" sort_by="$4" u_ua="$5" u_ck="$6" v_dir="$7"
+  naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "openalex_works" "${resp}" \
+    "" "" "${author_id}" "" "${page}" "" "${u_ua}" "${u_ck}" "${v_dir}" "${sort_by}" 2>/dev/null || return 1
+  naoko_core_openalex_works_to_tsv "${resp}" "${author_id}" 1 2>/dev/null
+}
+
+naoko_fetch_oa_works() {
+  local resp="$1" author_id="$2" u_ua="$3" u_ck="$4" v_dir="$5"
+  local caps="" max_p=5 per_p=200 chunk="" mline="" rest="" raw_cnt=0 meta_cnt=0 min_c=0
+  caps="$(naoko_engine_page_caps "openalex_works")"
+  max_p="${caps%%$'\t'*}"; per_p="${caps#*$'\t'}"
+  chunk="$(naoko_fetch_oa_page "${resp}" "${author_id}" 1 "cited_by_count:desc" "${u_ua}" "${u_ck}" "${v_dir}")" || return 1
+  mline="${chunk%%$'\n'*}"; rest="${mline#*$'\t'}"
+  raw_cnt="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+  meta_cnt="${rest%%$'\t'*}"; min_c="${rest#*$'\t'}"
+  printf '%s\n' "${chunk}"
+  [[ "${raw_cnt}" -ge "${per_p}" && "${max_p}" -ge 2 ]] || return 0
+
+  local budget=$((max_p * per_p)) used_p=1 rpage=1 page=2 req_p=2 sort_mode=""
+  if [[ "${meta_cnt}" -gt "${budget}" ]]; then
+    if [[ "${min_c}" -ge 10 && "${max_p}" -ge 4 ]]; then
+      chunk="$(naoko_fetch_oa_page "${resp}" "${author_id}" 2 "cited_by_count:desc" "${u_ua}" "${u_ck}" "${v_dir}")" || return 1
+      printf '%s\n' "${chunk}"; used_p=2
+    fi
+    while [[ "${rpage}" -le $((max_p - used_p)) ]]; do
+      chunk="$(naoko_fetch_oa_page "${resp}" "${author_id}" "${rpage}" "publication_year:desc" "${u_ua}" "${u_ck}" "${v_dir}")" || return 1
+      mline="${chunk%%$'\n'*}"; rest="${mline#*$'\t'}"; raw_cnt="${rest%%$'\t'*}"
+      printf '%s\n' "${chunk}"
+      [[ "${raw_cnt}" -ge "${per_p}" ]] || break
+      rpage=$((rpage + 1))
+    done
+    return 0
+  fi
+
+  while [[ "${page}" -le "${max_p}" ]]; do
+    sort_mode="cited_by_count:desc"; req_p="${page}"
+    if [[ "${meta_cnt}" -eq 0 && "${page}" -eq "${max_p}" ]]; then
+      sort_mode="publication_year:desc"; req_p=1
+    fi
+    chunk="$(naoko_fetch_oa_page "${resp}" "${author_id}" "${req_p}" "${sort_mode}" "${u_ua}" "${u_ck}" "${v_dir}")" || return 1
+    mline="${chunk%%$'\n'*}"; rest="${mline#*$'\t'}"; raw_cnt="${rest%%$'\t'*}"
+    printf '%s\n' "${chunk}"
+    [[ "${raw_cnt}" -ge "${per_p}" ]] || break
+    page=$((page + 1))
+  done
 }
 
 naoko_collect_web_snippets() {
