@@ -34,8 +34,8 @@ function _nmod_norm_txt(s) {
 
 function _nmod_is_peer_rev(wtype,    t) {
   t = tolower(wtype)
-  if (t == "" || t ~ /article|review|letter|proceedings|conference|journal|paper|short-survey|note/) {
-    if (t !~ /thesis|dissertation|abstract|dataset|paratext|erratum|retraction/) { return 1 }
+  if (t == "" || t ~ /article|review|letter|proceedings|conference|journal|paper|short[-_ ]survey|note|book|chapter|monograph/) {
+    if (t !~ /thesis|dissertation|abstract|dataset|paratext|erratum|correction|retract|preprint|posted[-_ ]content|book[-_ ]review|peer[-_ ]review/) { return 1 }
   }
   return 0
 }
