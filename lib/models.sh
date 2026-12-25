@@ -180,8 +180,14 @@ END {
   g_now = _nm_max(M_ALL["g"], M_PR["g"])
   i10_now = _nm_max(M_ALL["i10"], M_PR["i10"])
   c_sum = M_ALL["sum"]
-  y_age = (n_pr > 0 && min_yr <= cyr) ? ((cyr + 0.5) - min_yr) : 0.5
-  post_phd = (py > 1940 && py <= cyr) ? ((cyr + 0.5) - py) : -1.0
+  pub_age = (n_pr > 0 && min_yr <= cyr) ? ((cyr + 0.5) - min_yr) : 0.5
+  post_phd = (py >= 1940 && py <= cyr) ? ((cyr + 0.5) - py) : ((py > cyr && py <= 2100) ? 0.0 : -1.0)
+  if (post_phd >= 0.0) {
+    phd_span = _nm_max(0.5, (cyr + 2.0) - py)
+    y_age = (n_pr > 0) ? _nm_max(post_phd, 0.65 * pub_age + 0.35 * phd_span) : _nm_max(0.5, post_phd)
+  } else {
+    y_age = pub_age
+  }
   m_now = h_now / _nm_max(0.5, y_age)
   rec_vel = n_rec3 / _nm_min(3.0, _nm_max(1.0, y_age))
   mu_eb = eb_num / eb_den
@@ -445,8 +451,8 @@ naoko_model_gaussian_placements() {
     yn_eff = _nm_max(0.5, yn + 0.0); yf_eff = yn_eff + (hor + 0.0)
     p_mu_now = m_slope * 10.0 * ((yn_eff / 10.0) ^ 0.92); p_sd_now = 0.36 * p_mu_now + 0.42
     z_p_now  = ((hn + 0.0) - p_mu_now) / p_sd_now
-    p_mu_fut = m_slope * 10.0 * ((yf_eff / 10.0) ^ 0.90) * exp(0.5 * infl * (hor + 0.0))
-    p_sd_fut = 0.34 * p_mu_fut + 0.55; z_p_fut = ((hf + 0.0) - p_mu_fut) / p_sd_fut
+    p_mu_fut = m_slope * 10.0 * ((yf_eff / 10.0) ^ 0.92)
+    p_sd_fut = 0.36 * p_mu_fut + 0.42; z_p_fut = ((hf + 0.0) - p_mu_fut) / p_sd_fut
     printf "%.4f\t%.2f\t%.4f\t%.2f\t%.2f\t%.4f\t%.2f\t%.2f\t%.2f\t%.4f\t%.2f\t%.2f\t%.2f\t%.4f\t%.2f\n",
       z_wf_now, _nm_norm_cdf(z_wf_now) * 100.0, z_wf_stat, _nm_norm_cdf(z_wf_stat) * 100.0,
       med_h_fut, z_wf_infl, _nm_norm_cdf(z_wf_infl) * 100.0,
@@ -498,40 +504,6 @@ naoko_model_synthetic_psychometrics() {
       g1_mu, g1_sd, g2_mu, g2_sd, post_mu, post_sd, pop_pct,
       post_mu - post_sd, post_mu + post_sd, post_mu - 1.96 * post_sd, post_mu + 1.96 * post_sd,
       z_exec, _nm_norm_cdf(z_exec) * 100.0
-  }'
-}
-
-naoko_model_render_ascii_bell() {
-  local mu_pred="${1:-}"
-  local sd_pred="${2:-}"
-  local field_med="${3:-}"
-  local peer_mu="${4:-}"
-  local horizon_t="${5:-10}"
-  naoko_model_require_math || return 1
-  local arg=""
-  for arg in "${mu_pred}" "${sd_pred}" "${field_med}" "${peer_mu}" "${horizon_t}"; do
-    naoko_math_is_num "${arg}" || { printf 'ERR\tEDOM\tinvalid_bell_arg\n' >&2; return 1; }
-  done
-  LC_ALL=C awk -v mu="${mu_pred}" -v sd="${sd_pred}" -v fm="${field_med}" \
-    -v pm="${peer_mu}" -v hor="${horizon_t}" "$(naoko_math_awk_kernel)"'
-  BEGIN {
-    m = mu + 0.0; s = _nm_max(0.5, sd + 0.0); w = 52; rows = 8
-    lo = _nm_max(0.0, m - 3.0 * s); hi = m + 3.0 * s; span = _nm_max(1.0, hi - lo)
-    printf "  Predictive +%d-Yr h-index Normal Distribution: N(%.2f, %.2f^2)\n", int(hor), m, s
-    for (r = rows; r >= 1; r--) {
-      thr = (r - 0.5) / rows; line = ""
-      for (c = 0; c <= w; c++) {
-        x = lo + (c / w) * span; z = (x - m) / s
-        ch = (exp(-0.5 * z * z) >= thr) ? ((c == int(w * (m - lo) / span)) ? "|" : "*") : " "
-        line = line ch
-      }
-      printf "  %4.2f |%s\n", (r / rows) / (2.506628 * s), line
-    }
-    printf "  0.00 +-----------------------------------------------------+\n"
-    printf "       %-8.1f         %-8.1f  %-8.1f  %-8.1f         %.1f\n", lo, _nm_max(0, m - s), m, m + s, hi
-    printf "  Benchmarks: P(h >= %.1f field med) = %.1f%% | P(h >= %.1f peer mean) = %.1f%%\n",
-      fm + 0.0, _nm_norm_ccdf(((fm + 0.0) - m) / s) * 100.0,
-      pm + 0.0, _nm_norm_ccdf(((pm + 0.0) - m) / s) * 100.0
   }'
 }
 

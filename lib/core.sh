@@ -12,6 +12,22 @@ readonly NAOKO_EXIT_USAGE=2
 readonly NAOKO_DISC_NO_MATCH=3
 readonly NAOKO_CORE_MAX_WRITE_BYTES=16777216
 
+readonly _NAOKO_CORE_AWK_UNESC='
+function _nc_unesc(s,    out, p, n, c, n2) {
+  out = ""; p = 1; n = length(s)
+  while (p <= n) {
+    c = substr(s, p, 1)
+    if (c == "\\" && p < n) {
+      n2 = substr(s, p + 1, 1)
+      if (n2 == "n" || n2 == "t" || n2 == "r") { out = out " "; p += 2; continue }
+      if (n2 == "\\") { out = out "\\"; p += 2; continue }
+    }
+    out = out c; p++
+  }
+  return out
+}
+'
+
 # OpenAlex /authors flattened TSV -> 10-col candidate stub TSV:
 # 1:author_id 2:full_name 3:orcid 4:affiliation 5:country 6:works_count 7:cited_by 8:h_index 9:asjc_id 10:topic
 readonly _NAOKO_CORE_AWK_OA_AUTHORS='
@@ -23,7 +39,7 @@ function _nc_clean_id(u) {
 BEGIN { FS = "\t"; max_i = -1 }
 NF >= 3 {
   p = $1; v = ($2 == "null") ? "" : substr($0, length($1) + length($2) + 3)
-  gsub(/\\[ntr]/, " ", v); gsub(/\\\\/, "\\", v)
+  v = _nc_unesc(v)
   idx = -1; subp = ""
   if (substr(p, 1, 9) == ".results[") {
     rest = substr(p, 10); rb = index(rest, "]")
@@ -65,7 +81,7 @@ BEGIN {
 }
 NF >= 3 {
   p = $1; v = ($2 == "null") ? "" : substr($0, length($1) + length($2) + 3)
-  gsub(/\\[ntr]/, " ", v); gsub(/\\\\/, "\\", v)
+  v = _nc_unesc(v)
   if (p == ".meta.count") { meta_cnt = (v ~ /^[0-9]+$/) ? (v + 0) : 0; next }
   if (substr(p, 1, 9) != ".results[") { next }
   rest = substr(p, 10); rb = index(rest, "]")
@@ -133,7 +149,7 @@ readonly _NAOKO_CORE_AWK_S2_AUTHORS='
 BEGIN { FS = "\t"; max_i = -1 }
 NF >= 3 {
   p = $1; v = ($2 == "null") ? "" : substr($0, length($1) + length($2) + 3)
-  gsub(/\\[ntr]/, " ", v); gsub(/\\\\/, "\\", v)
+  v = _nc_unesc(v)
   if (substr(p, 1, 6) != ".data[") { next }
   rest = substr(p, 7); rb = index(rest, "]")
   if (rb <= 1) { next }
@@ -167,7 +183,7 @@ BEGIN {
 }
 NF >= 3 {
   p = $1; v = ($2 == "null") ? "" : substr($0, length($1) + length($2) + 3)
-  gsub(/\\[ntr]/, " ", v); gsub(/\\\\/, "\\", v)
+  v = _nc_unesc(v)
   if (substr(p, 1, 6) != ".data[") { next }
   rest = substr(p, 7); rb = index(rest, "]")
   if (rb <= 1) { next }
@@ -264,7 +280,27 @@ function _nr_fmt_h(v) {
   if (v < 0.0) { v = 0.0 }
   return (v >= 100.0) ? sprintf("%.0f", v) : sprintf("%.1f", v)
 }
-function _nr_render_bell(subj, tyr, hor, mu, sd, h_base, f_nm, f_med_now, f_sig_ln, f_med_fut, p_mu_fut, p_y_fut,    m, s, fmax, yfmt, title, uline, k, j, yv, axis, blank, r_val, r_bar, r_lbl, r_pct, fn_s, bv, bl, bt, tv, tl, tt, C_ROW) {
+function _nr_render_bench(tyr, m, s, h_base, f_nm, f_med_now, f_sig_ln, f_med_fut, p_mu_fut, p_y_fut,    fn_s, k, j, bv, bl, bt, tv, tl, tt) {
+  fn_s = (length(f_nm) > 28) ? (substr(f_nm, 1, 25) "...") : f_nm
+  bv[1] = h_base + 0.0;    bl[1] = "Current Verified Baseline Floor";                                     bt[1] = "probability of exceeding"
+  bv[2] = p_mu_fut + 0.0;  bl[2] = sprintf("%d Career-Age Peer Cohort Mean (y = %.1f yrs)", tyr, p_y_fut); bt[2] = "probability of exceeding"
+  bv[3] = f_med_now + 0.0; bl[3] = sprintf("Current %s Median (P50)", fn_s);                              bt[3] = "probability of exceeding"
+  bv[4] = f_med_fut + 0.0; bl[4] = sprintf("%d Inflation-Adjusted Field Median (P50)", tyr);              bt[4] = "probability of exceeding"
+  bv[5] = (f_med_fut + 0.0) * exp(0.67449 * (f_sig_ln + 0.0)); bl[5] = sprintf("%d Top-25%% Global Field Threshold (P75)", tyr); bt[5] = "probability (breakout tail)"
+  for (k = 2; k <= 5; k++) {
+    tv = bv[k]; tl = bl[k]; tt = bt[k]; j = k - 1
+    while (j >= 1 && bv[j] > tv) {
+      bv[j + 1] = bv[j]; bl[j + 1] = bl[j]; bt[j + 1] = bt[j]; j--
+    }
+    bv[j + 1] = tv; bl[j + 1] = tl; bt[j + 1] = tt
+  }
+  printf "  %sBenchmark Overlay on %d Curve:%s\n", B, tyr, R
+  for (k = 1; k <= 5; k++) {
+    printf "   [h = %5.1f] %-52s --> %s%s%s %s\n", bv[k], bl[k], G, _nr_pct_exceed(bv[k], m, s), R, bt[k]
+  }
+  print ""
+}
+function _nr_render_bell(subj, tyr, hor, mu, sd, h_base, f_nm, f_med_now, f_sig_ln, f_med_fut, p_mu_fut, p_y_fut,    m, s, fmax, yfmt, title, uline, k, yv, axis, blank, r_val, r_bar, r_lbl, r_pct, C_ROW) {
   m = mu + 0.0; s = (sd + 0.0 < 0.5) ? 0.5 : (sd + 0.0)
   fmax = 0.3989422804 / s
   yfmt = (fmax < 0.14) ? "%5.3f" : "%5.2f"
@@ -307,24 +343,7 @@ function _nr_render_bell(subj, tyr, hor, mu, sd, h_base, f_nm, f_med_now, f_sig_
   sub(/[[:space:]]+$/, "", r_val); sub(/[[:space:]]+$/, "", r_bar)
   sub(/[[:space:]]+$/, "", r_lbl); sub(/[[:space:]]+$/, "", r_pct)
   print r_val; print r_bar; print r_lbl; print r_pct; print ""
-  fn_s = (length(f_nm) > 28) ? (substr(f_nm, 1, 25) "...") : f_nm
-  bv[1] = h_base + 0.0;    bl[1] = "Current Verified Baseline Floor";                                     bt[1] = "probability of exceeding"
-  bv[2] = p_mu_fut + 0.0;  bl[2] = sprintf("%d Career-Age Peer Cohort Mean (y = %.1f yrs)", tyr, p_y_fut); bt[2] = "probability of exceeding"
-  bv[3] = f_med_now + 0.0; bl[3] = sprintf("Current %s Median (P50)", fn_s);                              bt[3] = "probability of exceeding"
-  bv[4] = f_med_fut + 0.0; bl[4] = sprintf("%d Inflation-Adjusted Field Median (P50)", tyr);              bt[4] = "probability of exceeding"
-  bv[5] = (f_med_fut + 0.0) * exp(0.67449 * (f_sig_ln + 0.0)); bl[5] = sprintf("%d Top-25%% Global Field Threshold (P75)", tyr); bt[5] = "probability (breakout tail)"
-  for (k = 2; k <= 5; k++) {
-    tv = bv[k]; tl = bl[k]; tt = bt[k]; j = k - 1
-    while (j >= 1 && bv[j] > tv) {
-      bv[j + 1] = bv[j]; bl[j + 1] = bl[j]; bt[j + 1] = bt[j]; j--
-    }
-    bv[j + 1] = tv; bl[j + 1] = tl; bt[j + 1] = tt
-  }
-  printf "  %sBenchmark Overlay on %d Curve:%s\n", B, tyr, R
-  for (k = 1; k <= 5; k++) {
-    printf "   [h = %5.1f] %-52s --> %s%s%s %s\n", bv[k], bl[k], G, _nr_pct_exceed(bv[k], m, s), R, bt[k]
-  }
-  print ""
+  _nr_render_bench(tyr, m, s, h_base, f_nm, f_med_now, f_sig_ln, f_med_fut, p_mu_fut, p_y_fut)
 }
 function _nr_commit() {
   if (cid == "") { return }
@@ -332,7 +351,7 @@ function _nr_commit() {
   C_ID[n]=cid; C_NM[n]=nm; C_OR[n]=orc; C_AF[n]=aff
   F_CD[n]=fcd; F_NM[n]=fnm; F_MH[n]=fmh; F_SL[n]=fsl
   B_NT[n]=bnt; B_NP[n]=bnp; B_CT[n]=bct; B_HN[n]=bhn; B_GN[n]=bgn; B_I10[n]=bi10
-  B_YN[n]=byn; B_MN[n]=bmn; B_JN[n]=bjn; B_QF[n]=bqf; B_LD[n]=bld; B_VL[n]=bvl; B_QV[n]=bqv
+  B_YN[n]=byn; B_PP[n]=bpp; B_MN[n]=bmn; B_JN[n]=bjn; B_QF[n]=bqf; B_LD[n]=bld; B_VL[n]=bvl; B_QV[n]=bqv
   P_HR[n]=phr; P_HM[n]=phm; P_HS[n]=phs; P_P10[n]=pp10; P_P50[n]=pp50; P_P90[n]=pp90
   P_GM[n]=pgm; P_I10[n]=pi10; P_CM[n]=pcm; P_NM[n]=pnm; P_AC[n]=pac; P_MF[n]=pmf
   G_WZN[n]=gwzn; G_WPN[n]=gwpn; G_FMF[n]=gfmf; G_WZF[n]=gwzf; G_WPF[n]=gwpf
@@ -351,7 +370,7 @@ BEGIN {
 $1 == "=== BEGIN_REPORT" || $1 == "=== END_REPORT" { _nr_commit(); next }
 $1 == "CANDIDATE" { _nr_commit(); cid=$2; nm=$3; orc=$4; aff=$5; next }
 $1 == "FIELD"     { fcd=$2; fnm=$4; fmh=$5; fsl=$6; next }
-$1 == "BASELINE"  { bnt=$2; bnp=$3; bct=$4; bhn=$5; bgn=$6; bi10=$7; byn=$8; bmn=$10; bjn=$11; bqf=$13; bld=$14; bvl=$15; bqv=$17; next }
+$1 == "BASELINE"  { bnt=$2; bnp=$3; bct=$4; bhn=$5; bgn=$6; bi10=$7; byn=$8; bpp=$9; bmn=$10; bjn=$11; bqf=$13; bld=$14; bvl=$15; bqv=$17; next }
 $1 == "PROJECTION"{ phr=$2; pgm=$12; pi10=$14; pcm=$16; pnm=$20; pac=$25; phm=$26; phs=$27; pp10=$29; pp50=$30; pp90=$31; pmf=$33; next }
 $1 == "GAUSSIANS" { gwzn=$2; gwpn=$3; gfmf=$6; gwzf=$7; gwpf=$8; gpmn=$9; gpsn=$10; gpzn=$11; gppn=$12; gpmf=$13; gpsf=$14; gpzf=$15; gppf=$16; next }
 $1 == "PSYCHOMETRICS" { qim=$6; qis=$7; qip=$8; q68l=$9; q68h=$10; q95l=$11; q95h=$12; qez=$13; qep=$14; next }
@@ -376,7 +395,8 @@ END {
     printf "%s1. Current Verified Baseline:%s\n", B, R
     printf "   Peer-Rev Papers : %-6s (Total works: %s | Lead-author: %s | Venues: %s | Flagship: %s)\n", B_NP[i], B_NT[i], B_LD[i], B_JN[i], B_QF[i]
     printf "   Impact Metrics  : h = %-3s | g = %-3s | i10 = %-3s | Citations = %-6s\n", B_HN[i], B_GN[i], B_I10[i], B_CT[i]
-    printf "   Velocity & Q    : Career = %sy | m = %s/yr | 3yr-Rate = %s/yr | Sinatra Q = %s\n", B_YN[i], B_MN[i], B_VL[i], B_QV[i]
+    c_lbl = ((B_PP[i] + 0.0) >= 0.0) ? sprintf("%sy (Post-PhD: %sy)", B_YN[i], B_PP[i]) : sprintf("%sy", B_YN[i])
+    printf "   Velocity & Q    : Career = %s | m = %s/yr | 3yr-Rate = %s/yr | Sinatra Q = %s\n", c_lbl, B_MN[i], B_VL[i], B_QV[i]
     printf "\n%s2. +%s-Year Scientometric Projection (Seeded Q-MC + Field-Acuna Ensemble):%s\n", B, P_HR[i], R
     printf "   Projected h     : %s%s +/- %s%s (Median: %s | 80%% PI: [%s, %s] | Acuna-Field: %s)\n", G, P_HM[i], P_HS[i], R, P_P50[i], P_P10[i], P_P90[i], P_AC[i]
     printf "   Projected Other : g = %s | i10 = %s | Citations = %s | Papers = %s | Future m = %s/yr\n", P_GM[i], P_I10[i], P_CM[i], P_NM[i], P_MF[i]
@@ -637,13 +657,17 @@ naoko_core_atomic_write() {
   local dest="${1:-}"
   local mode="${2:-0600}"
   case "${dest}" in
-    ''|..|../*|*/../*|*/..|*[[:cntrl:]]*)
+    ''|/|*/|.|..|../*|*/../*|*/..|*[[:cntrl:]]*)
       printf 'ERR\tES3\tunsafe_atomic_write_path\n' >&2
       return 1
       ;;
   esac
   if [[ -L "${dest}" ]]; then
     printf 'ERR\tES3\trefusing_to_overwrite_symlink\n' >&2
+    return 1
+  fi
+  if [[ -e "${dest}" && ! -f "${dest}" ]]; then
+    printf 'ERR\tES3\trefusing_to_overwrite_non_regular_file\n' >&2
     return 1
   fi
   local parent_dir="" base_name="" phys_parent="" tmp_f="" rc=0
@@ -662,6 +686,11 @@ naoko_core_atomic_write() {
     printf 'ERR\tES5\tatomic_write_exceeded_cap_or_failed\n' >&2
     return 1
   fi
+  if [[ -L "${phys_parent}/${base_name}" || ( -e "${phys_parent}/${base_name}" && ! -f "${phys_parent}/${base_name}" ) ]]; then
+    rm -f -- "${tmp_f}"
+    printf 'ERR\tES3\trefusing_to_overwrite_non_regular_file\n' >&2
+    return 1
+  fi
   chmod "${mode}" "${tmp_f}" 2>/dev/null || { rm -f -- "${tmp_f}"; return 1; }
   mv -f -- "${tmp_f}" "${phys_parent}/${base_name}" || { rm -f -- "${tmp_f}"; return 1; }
   return 0
@@ -669,7 +698,7 @@ naoko_core_atomic_write() {
 
 naoko_core_openalex_authors_to_stubs() {
   local json_file="${1:-}"
-  naoko_json_flatten "${json_file}" | LC_ALL=C awk "${_NAOKO_CORE_AWK_OA_AUTHORS}"
+  naoko_json_flatten "${json_file}" | LC_ALL=C awk "${_NAOKO_CORE_AWK_UNESC}${_NAOKO_CORE_AWK_OA_AUTHORS}"
 }
 
 naoko_core_openalex_works_to_tsv() {
@@ -677,12 +706,12 @@ naoko_core_openalex_works_to_tsv() {
   local target_author_id="${2:-}"
   local emit_meta="${3:-0}"
   naoko_json_flatten "${json_file}" \
-    | _NC_AID="${target_author_id}" _NC_EMIT_META="${emit_meta}" LC_ALL=C awk "${_NAOKO_CORE_AWK_OA_WORKS}"
+    | _NC_AID="${target_author_id}" _NC_EMIT_META="${emit_meta}" LC_ALL=C awk "${_NAOKO_CORE_AWK_UNESC}${_NAOKO_CORE_AWK_OA_WORKS}"
 }
 
 naoko_core_s2_authors_to_stubs() {
   local json_file="${1:-}"
-  naoko_json_flatten "${json_file}" | LC_ALL=C awk "${_NAOKO_CORE_AWK_S2_AUTHORS}"
+  naoko_json_flatten "${json_file}" | LC_ALL=C awk "${_NAOKO_CORE_AWK_UNESC}${_NAOKO_CORE_AWK_S2_AUTHORS}"
 }
 
 naoko_core_s2_papers_to_tsv() {
@@ -690,7 +719,7 @@ naoko_core_s2_papers_to_tsv() {
   local target_author_id="${2:-}"
   local emit_meta="${3:-0}" page_idx="${4:-1}"
   naoko_json_flatten "${json_file}" \
-    | _NC_AID="${target_author_id}" _NC_EMIT_META="${emit_meta}" _NC_PG="${page_idx}" LC_ALL=C awk "${_NAOKO_CORE_AWK_S2_PAPERS}"
+    | _NC_AID="${target_author_id}" _NC_EMIT_META="${emit_meta}" _NC_PG="${page_idx}" LC_ALL=C awk "${_NAOKO_CORE_AWK_UNESC}${_NAOKO_CORE_AWK_S2_PAPERS}"
 }
 
 naoko_core_interpolate_prompt() {

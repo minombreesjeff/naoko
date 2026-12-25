@@ -232,6 +232,19 @@ BEGIN {
 '
 
 readonly _NAOKO_JSON_AWK_SELECT_TABLE='
+function _nj_unesc_tsv(s,    out, p, n, c, n2) {
+  out = ""; p = 1; n = length(s)
+  while (p <= n) {
+    c = substr(s, p, 1)
+    if (c == "\\" && p < n) {
+      n2 = substr(s, p + 1, 1)
+      if (n2 == "n" || n2 == "t" || n2 == "r") { out = out " "; p += 2; continue }
+      if (n2 == "\\") { out = out "\\"; p += 2; continue }
+    }
+    out = out c; p++
+  }
+  return out
+}
 BEGIN {
   pref = ENVIRON["_NJ_PREF"]; plen = length(pref)
   ncols = split(ENVIRON["_NJ_COLS"], cols, ",")
@@ -249,8 +262,7 @@ NF >= 3 {
   if (idx > max_idx) { max_idx = idx }
   subpath = substr(rest, rb + 1)
   if (subpath ~ /^\./) { subpath = substr(subpath, 2) }
-  if (vtype == "null") { val = "" }
-  gsub(/\\[ntr]/, " ", val); gsub(/\\\\/, "\\", val)
+  val = (vtype == "null") ? "" : _nj_unesc_tsv(val)
   cell[idx SUBSEP subpath] = val; present[idx] = 1
 }
 END {
@@ -355,6 +367,17 @@ function _nj_norm_aid(val,    v) {
 '
 
 readonly _NAOKO_JSON_AWK_ENRICHMENT_NORM='
+function _nj_orcid(val,    s, d, i, tot, res, chk) {
+  s = toupper(val); gsub(/^[[:space:]]+|[[:space:]]+$/, "", s)
+  sub("^HTTPS?://(WWW\\.)?ORCID\\.ORG/", "", s)
+  sub("^ORCID:", "", s)
+  if (s !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9X]$/) { return "unknown" }
+  d = s; gsub(/-/, "", d); tot = 0
+  for (i = 1; i <= 15; i++) { tot = (tot + (substr(d, i, 1) + 0)) * 2 }
+  res = (12 - (tot % 11)) % 11
+  chk = (res == 10) ? "X" : (res "")
+  return (substr(d, 16, 1) == chk) ? s : "unknown"
+}
 function _nj_enum(val, allowed_re, fallback) {
   return (val ~ allowed_re) ? val : fallback
 }
@@ -377,7 +400,7 @@ BEGIN {
 {
   mid  = _nj_norm_aid($1)
   fn   = ($2 != "") ? $2 : "unknown"
-  orc  = ($3 ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9Xx]$/) ? toupper($3) : "unknown"
+  orc  = _nj_orcid($3)
   aff  = ($4 != "") ? $4 : "unknown"
   cc   = ($5 ~ /^[A-Za-z][A-Za-z]$/) ? toupper($5) : "unknown"
   fc   = _nj_field($6)

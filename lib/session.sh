@@ -291,7 +291,7 @@ naoko_session_build_curl_config() {
   if [[ "${allow_cookies}" == "true" ]]; then
     host_lc="$(printf '%s' "${target_host}" | LC_ALL=C tr 'A-Z' 'a-z')"
     if [[ -n "${argv_cookie_file}" ]]; then
-      c_hdr="$(naoko_session_extract_host_cookies "${argv_cookie_file}" "${target_host}" "${now_epoch}" 0 0)" || return 1
+      c_hdr="$(naoko_session_extract_host_cookies "${argv_cookie_file}" "${target_host}" "${now_epoch}" 0 1)" || return 1
     elif [[ -n "${vault_dir}" && -d "${vault_dir}" ]]; then
       if vault_ck_file="$(naoko_session_resolve_vault_item "${vault_dir}" "${target_host}" "cookies" "${NAOKO_SESSION_MAX_COOKIE_BYTES}")"; then
         c_hdr="$(naoko_session_extract_host_cookies "${vault_ck_file}" "${target_host}" "${now_epoch}" 0 1)" || return 1

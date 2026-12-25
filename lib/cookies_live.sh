@@ -18,7 +18,6 @@
 readonly _NAOKO_COOKIES_LIVE_SH_LOADED=1
 
 readonly NAOKO_COOK_MAX_DB_BYTES=8388608
-readonly NAOKO_COOK_AES_IV_HEX="20202020202020202020202020202020"
 
 # Minimal read-only SQLite 3 table dumper in pure POSIX awk (BSD bwk/nawk, Debian mawk, GNU gawk).
 # Uses O(N) 4 KiB page-chunked hex indexing (CH[]) to avoid quadratic string concatenation on large DBs.
@@ -766,24 +765,6 @@ naoko_cook_valid_id() {
   esac
 }
 
-# hex -> binary file via POSIX awk octal escapes + bash printf %b (NUL-safe on every awk flavor).
-naoko_cook_hex_to_file() {
-  local hex="$1" dest="$2"
-  [[ -n "${hex}" && "${#hex}" -le 200000 && $((${#hex} % 2)) -eq 0 ]] || return 1
-  case "${hex}" in *[!0-9a-f]*) return 1 ;; esac
-  _NCK_HEXBLOB="${hex}" LC_ALL=C awk 'BEGIN {
-    s = ENVIRON["_NCK_HEXBLOB"]
-    for (i = 1; i + 1 <= length(s); i += 2) {
-      hi = index("0123456789abcdef", substr(s, i, 1)) - 1
-      lo = index("0123456789abcdef", substr(s, i + 1, 1)) - 1
-      printf "\\0%03o", hi * 16 + lo
-    }
-  }' </dev/null > "${dest}.oct" || { rm -f -- "${dest}.oct"; return 1; }
-  printf '%b' "$(cat "${dest}.oct")" > "${dest}" 2>/dev/null || { rm -f -- "${dest}.oct"; return 1; }
-  rm -f -- "${dest}.oct"
-  return 0
-}
-
 # Pure-awk in-memory PBKDF2-HMAC-SHA1: secrets never touch argv or temp files (asuka S4).
 # Args: password, [salt="saltysalt"], [iterations=1]. Prints first 16 bytes as 32 lowercase hex chars.
 naoko_cook_pbkdf2_sha1_16() {
@@ -975,13 +956,13 @@ naoko_cook_chrome_dirs() {
 }
 
 naoko_cook_collect_ff_stores() {
-  local roots="$1" base="" cand="" p="" rel_list="" cnt=0
+  local roots="$1" base="" cand="" p="" rel_list="" cnt=0 rcnt=0
   while IFS= read -r base || [[ -n "${base}" ]]; do
     [[ -n "${base}" && -d "${base}" ]] || continue
     for cand in "${base}"/Profiles/*/cookies.sqlite "${base}"/profiles/*/cookies.sqlite "${base}"/*/cookies.sqlite; do
       p="$(naoko_cook_try_path "${cand}")" || continue
       case "${p}" in
-        *.default-release*/cookies.sqlite) rel_list="${rel_list}${p}"$'\n' ;;
+        *.default-release*/cookies.sqlite) rcnt=$((rcnt + 1)); [[ "${rcnt}" -le 16 ]] && rel_list="${rel_list}${p}"$'\n' ;;
         *) cnt=$((cnt + 1)); [[ "${cnt}" -le 16 ]] && printf '%s\n' "${p}" ;;
       esac
     done
@@ -993,14 +974,14 @@ EOF_FFR
 }
 
 naoko_cook_collect_chrome_stores() {
-  local roots="$1" base="" cand="" p="" def_list="" cnt=0
+  local roots="$1" base="" cand="" p="" def_list="" cnt=0 dcnt=0
   while IFS= read -r base || [[ -n "${base}" ]]; do
     [[ -n "${base}" && -d "${base}" ]] || continue
     for cand in "${base}"/Profile\ */Cookies "${base}"/Profile\ */Network/Cookies \
                 "${base}/Default/Cookies" "${base}/Default/Network/Cookies"; do
       p="$(naoko_cook_try_path "${cand}")" || continue
       case "${p}" in
-        */Default/*) def_list="${def_list}${p}"$'\n' ;;
+        */Default/*) dcnt=$((dcnt + 1)); [[ "${dcnt}" -le 16 ]] && def_list="${def_list}${p}"$'\n' ;;
         *) cnt=$((cnt + 1)); [[ "${cnt}" -le 16 ]] && printf '%s\n' "${p}" ;;
       esac
     done
@@ -1033,17 +1014,11 @@ naoko_cook_resolve_stores() {
       ;;
   esac
   if [[ -n "${list}" ]]; then
-    printf '%s\n' "${list}" | LC_ALL=C awk 'NF > 0 && !seen[$0]++ && ++n <= 16 { print }'
+    printf '%s\n' "${list}" | LC_ALL=C awk 'NF > 0 && !seen[$0]++ { a[++n] = $0 } END { st = (n > 16) ? (n - 15) : 1; for (i = st; i <= n; i++) print a[i] }'
     return 0
   fi
   naoko_core_log_err "cookie_store_not_found_for_${browser}"
   return 1
-}
-
-naoko_cook_resolve_store() {
-  local stores=""
-  stores="$(naoko_cook_resolve_stores "$1")" || return 1
-  printf '%s\n' "${stores}" | LC_ALL=C head -n 1
 }
 
 naoko_cook_extract_family() {
@@ -1091,38 +1066,6 @@ naoko_cook_chrome_finalize() {
     naoko_core_log_warn "chrome_v20_appbound_not_supported"
   fi
   return "${rc}"
-}
-
-naoko_cook_export_live_from_path() {
-  local browser="$1" store="$2" out_file="$3" quiet="${4:-0}"
-  naoko_cook_valid_id "${browser}" || {
-    naoko_core_log_err "unsupported_browser_id:${browser}"
-    return 1
-  }
-  [[ -n "${store}" && -f "${store}" && -r "${store}" && ! -L "${store}" ]] || {
-    naoko_core_log_err "browser_cookie_store_missing:${browser}"
-    return 1
-  }
-  local sdir="" stage="" wlog="" rc=0
-  sdir="$(naoko_core_mktemp_dir)" || return 1
-  stage="${sdir}/stage.rows"; wlog="${sdir}/warn.log"
-  naoko_cook_extract_family "${browser}" "${store}" "${stage}" 2>"${wlog}" || rc=$?
-  if [[ "${rc}" -ne 0 ]]; then
-    [[ -s "${wlog}" ]] && cat "${wlog}" >&2
-    naoko_core_cleanup_dir "${sdir}"
-    return "${rc}"
-  fi
-  if [[ "${quiet}" != "1" ]]; then
-    LC_ALL=C awk '/^\[WARN\] / && !seen[$0]++ { print }' "${wlog}" >&2
-    [[ -s "${stage}" ]] || naoko_core_log_warn "no cookies extracted from ${browser} store"
-  fi
-  naoko_core_atomic_write "${out_file}" 0600 < "${stage}" 2>/dev/null || {
-    naoko_core_log_err "cookie_scratch_write_failed"
-    naoko_core_cleanup_dir "${sdir}"
-    return 1
-  }
-  naoko_core_cleanup_dir "${sdir}"
-  return 0
 }
 
 naoko_cook_export_live() {
