@@ -358,16 +358,21 @@ naoko_collect_web_snippets() {
   local work_dir="$1" subj_name="$2" orc_h="$3" aff_h="$4" fld_h="$5" browser_on="$6" u_ua="$7" u_ck="$8" v_dir="$9"
   naoko_core_interpolate_prompt "${NAOKO_CONFIG_PROMPTS}" "web_query_cv_v1" "${work_dir}" \
     "${subj_name}" "5" "${orc_h}" "${aff_h}" "${fld_h}" "default_general" "" "" >/dev/null || return 1
-  local q_str="" req_f="${work_dir}/wsearch_req.json" resp_f="${work_dir}/wsearch_resp.out" snips=""
+  local q_str="" req_f="${work_dir}/wsearch_req.json" resp_f="${work_dir}/wsearch_resp.out"
+  local eng="" cols="" caps="" per_p="" snips=""
   q_str="$(cat "${work_dir}/prompt_usr.txt")"
-  if naoko_json_build_llm_payload "tavily_search" "" "" "${q_str}" "0.0" "8" > "${req_f}" 2>/dev/null; then
-    if naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "tavily_search" "${resp_f}" "${q_str}" "" "" "" 1 "${req_f}" "${u_ua}" "${u_ck}" "${v_dir}" 2>/dev/null; then
-      snips="$(naoko_json_query_table ".results" "title,url,content" "${resp_f}" 2>/dev/null || true)"
+  for eng in tavily_search exa_search; do
+    cols="title,url,content"
+    [[ "${eng}" == "exa_search" ]] && cols="title,url,text"
+    caps="$(naoko_engine_page_caps "${eng}")"; per_p="${caps#*$'\t'}"
+    naoko_json_build_llm_payload "${eng}" "" "" "${q_str}" "0.0" "${per_p}" > "${req_f}" 2>/dev/null || continue
+    if naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "${eng}" "${resp_f}" "${q_str}" "" "" "" 1 "${req_f}" "${u_ua}" "${u_ck}" "${v_dir}" 2>/dev/null; then
+      snips="$(naoko_json_query_table ".results" "${cols}" "${resp_f}" 2>/dev/null | LC_ALL=C awk -F '\t' '$1 != "" || $2 != "" || $3 != ""' || true)"
       [[ -n "${snips}" ]] && { printf '%s\n' "${snips}"; return 0; }
     fi
-  fi
+  done
   if naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "brave_web_search" "${resp_f}" "${q_str}" "" "" "" 1 "" "${u_ua}" "${u_ck}" "${v_dir}" 2>/dev/null; then
-    snips="$(naoko_json_query_table ".web.results" "title,url,description" "${resp_f}" 2>/dev/null || true)"
+    snips="$(naoko_json_query_table ".web.results" "title,url,description" "${resp_f}" 2>/dev/null | LC_ALL=C awk -F '\t' '$1 != "" || $2 != "" || $3 != ""' || true)"
     [[ -n "${snips}" ]] && { printf '%s\n' "${snips}"; return 0; }
   fi
   if [[ "${browser_on}" == "1" ]]; then
