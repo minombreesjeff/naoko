@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# lib/core.sh - Cross-OS platform primitives, ISO-7064 validators, atomic I/O, adapters & renderer
+# src/lib/core.sh - Cross-OS platform primitives, ISO-7064 validators, I/O, adapters & renderer
 # Keep only function and readonly constant definitions here (zero top-level execution).
 
 [[ -n "${_NAOKO_CORE_SH_LOADED:-}" ]] && return 0
 readonly _NAOKO_CORE_SH_LOADED=1
 
-readonly NAOKO_VERSION="1.2.0"
+readonly NAOKO_VERSION="2.0.0"
 readonly NAOKO_EXIT_OK=0
 readonly NAOKO_EXIT_RUNTIME=1
 readonly NAOKO_EXIT_USAGE=2
@@ -284,11 +284,9 @@ BEGIN {
   t = _r(t, "{orcid_clause}", or_c)
   t = _r(t, "{affiliation_clause}", af_c)
   t = _r(t, "{field_clause}", fl_c)
-  t = _r(t, "{source_author_id}", ENVIRON["_NC_SID"])
   t = _r(t, "{allowed_field_codes}", ENVIRON["_NC_AL"])
   t = _r(t, "{deterministic_stubs_tsv}", ENVIRON["_NC_ST"])
   t = _r(t, "{search_snippets_block}", ENVIRON["_NC_SP"])
-  t = _r(t, "{cluster_works_tsv}", ENVIRON["_NC_ST"])
   printf "%s", t
 }
 '
@@ -309,7 +307,7 @@ function _nr_pct_exceed(thr, m, s,    p) {
   return sprintf("%5.1f%%", p)
 }
 function _nr_put(buf, center, txt,    L, st) {
-  L = length(txt); st = center - int(L / 2)
+  L = length(txt); st = center - ((L - (L % 2)) / 2)
   if (st < 1) { st = 1 }
   if (st + L - 1 > length(buf)) { buf = buf sprintf("%*s", (st + L - 1) - length(buf), "") }
   return substr(buf, 1, st - 1) txt substr(buf, st + L)
@@ -454,6 +452,82 @@ naoko_core_use_color() {
   [[ -z "${NO_COLOR:-}" && "${TERM:-dumb}" != "dumb" && -t 2 ]]
 }
 
+naoko_core_tolower() {
+  local s="${1:-}" out="" i=0 n="${#1}" ch=""
+  case "${s}" in
+    *[A-Z]*)
+      while [[ "${i}" -lt "${n}" ]]; do
+        ch="${s:${i}:1}"
+        case "${ch}" in
+          A) ch=a ;; B) ch=b ;; C) ch=c ;; D) ch=d ;; E) ch=e ;; F) ch=f ;;
+          G) ch=g ;; H) ch=h ;; I) ch=i ;; J) ch=j ;; K) ch=k ;; L) ch=l ;;
+          M) ch=m ;; N) ch=n ;; O) ch=o ;; P) ch=p ;; Q) ch=q ;; R) ch=r ;;
+          S) ch=s ;; T) ch=t ;; U) ch=u ;; V) ch=v ;; W) ch=w ;; X) ch=x ;;
+          Y) ch=y ;; Z) ch=z ;;
+        esac
+        out="${out}${ch}"
+        i=$((i + 1))
+      done
+      printf '%s\n' "${out}"
+      ;;
+    *) printf '%s\n' "${s}" ;;
+  esac
+}
+
+naoko_core_dirname() {
+  local p="${1:-.}"
+  [[ -n "${p}" ]] || { printf '.\n'; return 0; }
+  while [[ "${p}" == */ && "${p}" != "/" ]]; do p="${p%/}"; done
+  [[ "${p}" != "/" ]] || { printf '/\n'; return 0; }
+  case "${p}" in
+    */*)
+      p="${p%/*}"
+      while [[ "${p}" == */ && "${p}" != "/" ]]; do p="${p%/}"; done
+      [[ -n "${p}" ]] || p="/"
+      printf '%s\n' "${p}"
+      ;;
+    *) printf '.\n' ;;
+  esac
+}
+
+naoko_core_basename() {
+  local p="${1:-}"
+  [[ -n "${p}" ]] || { printf '\n'; return 0; }
+  while [[ "${p}" == */ && "${p}" != "/" ]]; do p="${p%/}"; done
+  [[ "${p}" != "/" ]] || { printf '/\n'; return 0; }
+  printf '%s\n' "${p##*/}"
+}
+
+naoko_core_tsv_col() {
+  local s="${1:-}" idx="${2:-1}" i=1
+  while [[ "${i}" -lt "${idx}" ]]; do
+    case "${s}" in
+      *$'\t'*) s="${s#*$'\t'}" ;;
+      *) printf ''; return 0 ;;
+    esac
+    i=$((i + 1))
+  done
+  printf '%s\n' "${s%%$'\t'*}"
+}
+
+naoko_core_tsv_split() {
+  local rem="${1:-}" idx=1
+  _NK_COLS=()
+  while :; do
+    case "${rem}" in
+      *$'\t'*)
+        _NK_COLS[${idx}]="${rem%%$'\t'*}"
+        rem="${rem#*$'\t'}"
+        idx=$((idx + 1))
+        ;;
+      *)
+        _NK_COLS[${idx}]="${rem}"
+        break
+        ;;
+    esac
+  done
+}
+
 naoko_core_redact_msg() {
   local msg="${1:-}"
   _NC_MSG="${msg}" LC_ALL=C awk 'BEGIN {
@@ -507,26 +581,11 @@ naoko_core_current_year() {
 }
 
 naoko_core_sha256() {
-  local out=""
-  if command -v sha256sum >/dev/null 2>&1; then
-    out="$(LC_ALL=C sha256sum | awk '{print tolower($1)}')"
-  elif command -v shasum >/dev/null 2>&1; then
-    out="$(LC_ALL=C shasum -a 256 | awk '{print tolower($1)}')"
-  elif command -v sha256 >/dev/null 2>&1; then
-    out="$(LC_ALL=C sha256 -q 2>/dev/null || LC_ALL=C sha256 | awk '{print tolower($NF)}')"
-  elif command -v cksum >/dev/null 2>&1 && cksum -a sha256 </dev/null >/dev/null 2>&1; then
-    out="$(LC_ALL=C cksum -a sha256 | awk '{print tolower($NF)}')"
-  elif command -v openssl >/dev/null 2>&1; then
-    out="$(LC_ALL=C openssl dgst -sha256 | awk '{print tolower($NF)}')"
-  else
-    printf 'ERR\tENOSYS\tno_sha256_utility_found\n' >&2
+  if [[ -z "${_NAOKO_CRYPTO_SH_LOADED:-}" ]]; then
+    printf 'ERR\tESTATE\tlib_crypto_sh_not_loaded\n' >&2
     return 1
   fi
-  case "${out}" in
-    ''|*[!0-9a-f]*) printf 'ERR\tECRYPTO\tinvalid_sha256_digest\n' >&2; return 1 ;;
-  esac
-  [[ "${#out}" -eq 64 ]] || { printf 'ERR\tECRYPTO\tbad_sha256_length\n' >&2; return 1; }
-  printf '%s\n' "${out}"
+  naoko_crypto_sha256 "$@"
 }
 
 naoko_core_validate_uint_range() {
@@ -640,7 +699,7 @@ naoko_core_validate_cv_enum() {
   case "${raw}" in
     ''|*[[:cntrl:][:space:]]*) printf 'ERR\tEINVAL\tinvalid_cv_enum\n' >&2; return 1 ;;
   esac
-  lc="$(printf '%s' "${raw}" | LC_ALL=C tr 'A-Z' 'a-z')"
+  lc="$(naoko_core_tolower "${raw}")"
   case "${kind}:${lc}" in
     degree:auto|prof_doc:auto|honors:auto) printf '\n' ;;
     degree:phd)                    printf 'PhD\n' ;;
@@ -662,20 +721,23 @@ naoko_core_validate_cv_enum() {
 }
 
 naoko_core_mktemp_dir() {
-  local base_tmp="${TMPDIR:-/tmp}"
+  local base_tmp="${TMPDIR:-/tmp}" attempt=0 d=""
   base_tmp="${base_tmp%/}"
+  case "${base_tmp}" in /*) ;; *) base_tmp="/tmp" ;; esac
   [[ -d "${base_tmp}" && ! -L "${base_tmp}" ]] || base_tmp="/tmp"
-  local d=""
-  d="$(umask 077 && LC_ALL=C mktemp -d "${base_tmp}/naoko.XXXXXXXXXX" 2>/dev/null)" || {
-    printf 'ERR\tEIO\tmktemp_dir_failed\n' >&2
-    return 1
-  }
-  if [[ ! -d "${d}" || -L "${d}" ]]; then
-    printf 'ERR\tES3\tmktemp_dir_not_secure_directory\n' >&2
-    return 1
-  fi
-  chmod 700 "${d}" || return 1
-  printf '%s\n' "${d}"
+  while [[ "${attempt}" -lt 32 ]]; do
+    attempt=$((attempt + 1))
+    d="${base_tmp}/naoko.$$.${RANDOM:-0}.${attempt}"
+    if ( umask 077 && mkdir -- "${d}" ) 2>/dev/null; then
+      if [[ -d "${d}" && ! -L "${d}" ]] && chmod 700 "${d}" 2>/dev/null; then
+        printf '%s\n' "${d}"
+        return 0
+      fi
+      rm -rf -- "${d}" 2>/dev/null || true
+    fi
+  done
+  printf 'ERR\tEIO\tmktemp_dir_failed\n' >&2
+  return 1
 }
 
 naoko_core_cleanup_dir() {
@@ -693,45 +755,50 @@ naoko_core_cleanup_dir() {
 }
 
 naoko_core_atomic_write() {
-  local dest="${1:-}"
-  local mode="${2:-0600}"
+  local dest="${1:-}" mode="${2:-0600}"
   case "${dest}" in
     ''|/|*/|.|..|../*|*/../*|*/..|*[[:cntrl:]]*)
       printf 'ERR\tES3\tunsafe_atomic_write_path\n' >&2
       return 1
       ;;
   esac
-  if [[ -L "${dest}" ]]; then
-    printf 'ERR\tES3\trefusing_to_overwrite_symlink\n' >&2
-    return 1
-  fi
-  if [[ -e "${dest}" && ! -f "${dest}" ]]; then
+  if [[ -L "${dest}" || ( -e "${dest}" && ! -f "${dest}" ) ]]; then
     printf 'ERR\tES3\trefusing_to_overwrite_non_regular_file\n' >&2
     return 1
   fi
-  local parent_dir="" base_name="" phys_parent="" tmp_f="" rc=0
-  parent_dir="$(dirname -- "${dest}")"
-  base_name="$(basename -- "${dest}")"
+  local parent_dir="" base_name="" phys_parent="" target="" payload="" rc=0
+  parent_dir="$(naoko_core_dirname "${dest}")"
+  base_name="$(naoko_core_basename "${dest}")"
   [[ -d "${parent_dir}" ]] || { printf 'ERR\tENOENT\tmissing_parent_directory\n' >&2; return 1; }
   phys_parent="$(cd -P -- "${parent_dir}" 2>/dev/null && pwd -P)" || return 1
-  tmp_f="$(umask 077 && LC_ALL=C mktemp "${phys_parent}/.naoko_tmp.XXXXXXXXXX" 2>/dev/null)" || return 1
-  LC_ALL=C awk -v cap="${NAOKO_CORE_MAX_WRITE_BYTES}" '{
-    tot += length($0) + 1
-    if (tot > (cap + 0)) { exit 2 }
-    print
-  }' > "${tmp_f}" || rc=$?
+  target="${phys_parent}/${base_name}"
+  payload="$(LC_ALL=C awk -v cap="${NAOKO_CORE_MAX_WRITE_BYTES}" '
+    {
+      tot += length($0) + 1
+      if (tot > (cap + 0)) { err = 2; exit 2 }
+      printf "%s\n", $0
+    }
+    END {
+      if (err != 0) { exit err }
+      printf "X"
+    }')" || rc=$?
   if [[ "${rc}" -ne 0 ]]; then
-    rm -f -- "${tmp_f}"
     printf 'ERR\tES5\tatomic_write_exceeded_cap_or_failed\n' >&2
     return 1
   fi
-  if [[ -L "${phys_parent}/${base_name}" || ( -e "${phys_parent}/${base_name}" && ! -f "${phys_parent}/${base_name}" ) ]]; then
-    rm -f -- "${tmp_f}"
+  payload="${payload%X}"
+  if [[ -L "${target}" || ( -e "${target}" && ! -f "${target}" ) ]]; then
     printf 'ERR\tES3\trefusing_to_overwrite_non_regular_file\n' >&2
     return 1
   fi
-  chmod "${mode}" "${tmp_f}" 2>/dev/null || { rm -f -- "${tmp_f}"; return 1; }
-  mv -f -- "${tmp_f}" "${phys_parent}/${base_name}" || { rm -f -- "${tmp_f}"; return 1; }
+  if [[ -f "${target}" && ! -L "${target}" ]]; then
+    rm -f -- "${target}" || return 1
+  fi
+  ( set -C; umask 077; printf '%s' "${payload}" > "${target}" ) 2>/dev/null || {
+    printf 'ERR\tEIO\tatomic_write_open_failed\n' >&2
+    return 1
+  }
+  chmod "${mode}" "${target}" 2>/dev/null || { rm -f -- "${target}"; return 1; }
   return 0
 }
 
@@ -776,19 +843,16 @@ naoko_core_prime_prompts() {
 naoko_core_interpolate_prompt() {
   local prompts_json="${1:-}" tmpl_id="${2:-}" out_dir="${3:-}" subj_name="${4:-}"
   local max_cands="${5:-5}" orc_hint="${6:-}" aff_hint="${7:-}" fld_hint="${8:-}"
-  local allowed_flds="${9:-default_general}" raw_stubs="${10:-}" raw_snips="${11:-}" src_aid="${12:-}"
+  local allowed_flds="${9:-default_general}" raw_stubs="${10:-}" raw_snips="${11:-}"
   [[ -f "${prompts_json}" && -d "${out_dir}" ]] || return 1
 
   local flat_p="" idx="" temp="" max_toks="" sys_i="" usr_t="" san_stubs="" san_snips=""
   naoko_core_prime_prompts "${prompts_json}" || return 1
   flat_p="${_NAOKO_CORE_PROMPTS_FLAT}"
-  idx="$(_NC_TID="${tmpl_id}" LC_ALL=C awk -F '\t' '
+  idx="$(printf '%s\n' "${flat_p}" | _NC_TID="${tmpl_id}" LC_ALL=C awk -F '\t' '
     $1 ~ /^\.templates\[[0-9]+\]\.id$/ && $3 == ENVIRON["_NC_TID"] {
       s = $1; sub(/^\.templates\[/, "", s); sub(/\].*$/, "", s); print s; exit 0
-    }' <<EOF_PF
-${flat_p}
-EOF_PF
-)"
+    }')"
   if [[ -z "${idx}" ]]; then
     printf 'ERR\tENOENT\tunknown_prompt_template:%s\n' "${tmpl_id}" >&2
     return 1
@@ -801,11 +865,11 @@ EOF_PF
   san_snips="$(naoko_json_sanitize_untrusted "${raw_snips}" 10000)" || return 1
 
   _NC_TXT="${sys_i}" _NC_SN="${subj_name}" _NC_MC="${max_cands}" _NC_OR="${orc_hint}" \
-    _NC_AF="${aff_hint}" _NC_FL="${fld_hint}" _NC_SID="${src_aid}" _NC_AL="${allowed_flds}" \
+    _NC_AF="${aff_hint}" _NC_FL="${fld_hint}" _NC_AL="${allowed_flds}" \
     _NC_ST="${san_stubs}" _NC_SP="${san_snips}" \
     LC_ALL=C awk "${_NAOKO_CORE_AWK_INTERPOLATE}" </dev/null > "${out_dir}/prompt_sys.txt"
   _NC_TXT="${usr_t}" _NC_SN="${subj_name}" _NC_MC="${max_cands}" _NC_OR="${orc_hint}" \
-    _NC_AF="${aff_hint}" _NC_FL="${fld_hint}" _NC_SID="${src_aid}" _NC_AL="${allowed_flds}" \
+    _NC_AF="${aff_hint}" _NC_FL="${fld_hint}" _NC_AL="${allowed_flds}" \
     _NC_ST="${san_stubs}" _NC_SP="${san_snips}" \
     LC_ALL=C awk "${_NAOKO_CORE_AWK_INTERPOLATE}" </dev/null > "${out_dir}/prompt_usr.txt"
   printf '%s\t%s\n' "${temp}" "${max_toks}"
