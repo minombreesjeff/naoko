@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lib/models.sh - Pure deterministic scientometric, homonym-chimera & psychometric models
+# src/lib/models.sh - Pure deterministic scientometric, homonym-chimera & psychometric models
 # Keep only function and readonly constant definitions here (zero top-level execution).
 #
 # Canonical Input Schemas (7-bit ASCII / UTF-8 clean single-line TAB-separated records):
@@ -68,8 +68,8 @@ function _nmod_calc_h_g_i10(cits_arr, cnt, out_m,    i, v, m, cv, k_hi, sum_hi, 
   for (v = 0; v < cnt; v++) { hist[v] = 0 }
   k_hi = 0; sum_hi = 0; i10 = 0; tot = 0
   for (i = 1; i <= cnt; i++) {
-    v = int(cits_arr[i])
-    if (v < 0) { v = 0 }
+    v = cits_arr[i] + 0
+    v = (v < 1) ? 0 : (v - (v % 1))
     tot += v
     if (v >= 10) { i10++ }
     if (v >= cnt) { k_hi++; sum_hi += v } else { hist[v]++ }
@@ -154,7 +154,7 @@ BEGIN {
   eb_num = 2.5 * ln_c0; eb_den = 2.5
 }
 FNR <= max_w && NF >= 6 {
-  yr = $2 + 0; c = ($3 + 0 < 0) ? 0 : int($3 + 0)
+  yr = $2 + 0; c = $3 + 0; c = (c < 1) ? 0 : (c - (c % 1))
   if (yr < 1900 || yr > (cyr + 1)) { next }
   n_tot++; all_cits[n_tot] = c
   if (!_nmod_is_peer_rev($4)) { next }
@@ -223,7 +223,7 @@ BEGIN {
   alpha_g = 1.6; n_ex = 0
 }
 FNR <= max_w && NF >= 5 {
-  yr = $2 + 0; c = ($3 + 0 < 0) ? 0 : int($3 + 0)
+  yr = $2 + 0; c = $3 + 0; c = (c < 1) ? 0 : (c - (c % 1))
   if (yr < 1900 || yr > (cyr + 1)) { next }
   if (!_nmod_is_peer_rev($4) && c <= 0) { next }
   n_ex++; ex_c[n_ex] = c
@@ -371,13 +371,14 @@ naoko_model_split_chimera() {
   case "${prefix}" in ''|*[!a-zA-Z0-9_-]*) printf 'ERR\tEINVAL\tbad_prefix\n' >&2; return 1 ;; esac
   local det="" flag="" d2=""
   det="$(naoko_model_detect_chimera "${works_tsv}")" || return 1
-  flag="$(printf '%s' "${det}" | cut -f1)"
+  naoko_core_tsv_split "${det}"
+  flag="${_NK_COLS[1]:-}"
   if [[ "${flag}" != "1" ]]; then
-    cp "${works_tsv}" "${out_dir}/${prefix}_1.tsv"
+    cat < "${works_tsv}" > "${out_dir}/${prefix}_1.tsv"
     printf '%s\n' "${out_dir}/${prefix}_1.tsv"
     return 0
   fi
-  d2="$(printf '%s' "${det}" | cut -f5)"
+  d2="${_NK_COLS[5]:-}"
   LC_ALL=C awk -F '\t' -v d2="${d2}" \
     -v f1="${out_dir}/${prefix}_1.tsv" -v f2="${out_dir}/${prefix}_2.tsv" \
     -v max_w="${NAOKO_MODEL_MAX_WORKS}" "${_NAOKO_MODELS_AWK_TEXT}"'
@@ -422,10 +423,11 @@ naoko_model_project_horizon() {
   }
   local seeds="" s1="" s2="" n_pr="" h_now="" y_age="" n_j="" q_fld="" kappa="" acuna_row=""
   seeds="$(naoko_math_seed_pair_from_hex "${seed_hex}" "${horizon_t}")" || return 1
-  s1="$(printf '%s' "${seeds}" | cut -f1)"; s2="$(printf '%s' "${seeds}" | cut -f2)"
-  n_pr="$(printf '%s' "${base_row}" | cut -f2)"; h_now="$(printf '%s' "${base_row}" | cut -f4)"
-  y_age="$(printf '%s' "${base_row}" | cut -f7)"; n_j="$(printf '%s' "${base_row}" | cut -f10)"
-  q_fld="$(printf '%s' "${base_row}" | cut -f12)"; kappa="$(printf '%s' "${field_row}" | cut -f11)"
+  naoko_core_tsv_split "${seeds}"; s1="${_NK_COLS[1]:-}"; s2="${_NK_COLS[2]:-}"
+  naoko_core_tsv_split "${base_row}"
+  n_pr="${_NK_COLS[2]:-}"; h_now="${_NK_COLS[4]:-}"; y_age="${_NK_COLS[7]:-}"
+  n_j="${_NK_COLS[10]:-}"; q_fld="${_NK_COLS[12]:-}"
+  naoko_core_tsv_split "${field_row}"; kappa="${_NK_COLS[11]:-}"
   acuna_row="$(naoko_math_acuna_interpolate "${n_pr}" "${h_now}" "${y_age}" "${n_j}" "${q_fld}" "${horizon_t}" "${kappa}")" || return 1
   _NM_FROW="${field_row}" _NM_BROW="${base_row}" _NM_AROW="${acuna_row}" \
     LC_ALL=C awk -F '\t' -v cyr="${current_yr}" -v hor="${horizon_t}" -v runs="${mc_runs}" \
@@ -524,30 +526,23 @@ naoko_model_evaluate_candidate() {
   [[ -f "${fields_tsv}" && -n "${meta_row}" && -f "${works_tsv}" ]] || {
     printf 'ERR\tEINVAL\tmissing_evaluate_inputs\n' >&2; return 1
   }
-  local cid="" fname="" orcid="" affil="" fhint="" deg="" pdoc="" hon="" phd_yr="" brd="" gr="" cyr="" seed=""
-  cid="$(printf '%s\n' "${meta_row}" | cut -f1)"
-  fname="$(printf '%s\n' "${meta_row}" | cut -f2)"
-  orcid="$(printf '%s\n' "${meta_row}" | cut -f3)"
-  affil="$(printf '%s\n' "${meta_row}" | cut -f4)"
-  fhint="$(printf '%s\n' "${meta_row}" | cut -f6)"
-  deg="$(printf '%s\n' "${meta_row}" | cut -f8)"
-  pdoc="$(printf '%s\n' "${meta_row}" | cut -f9)"
-  hon="$(printf '%s\n' "${meta_row}" | cut -f10)"
-  phd_yr="$(printf '%s\n' "${meta_row}" | cut -f11)"
-  brd="$(printf '%s\n' "${meta_row}" | cut -f12)"
-  gr="$(printf '%s\n' "${meta_row}" | cut -f14)"
-  cyr="$(printf '%s\n' "${meta_row}" | cut -f16)"
-  seed="$(printf '%s\n' "${meta_row}" | cut -f17)"
+  naoko_core_tsv_split "${meta_row}"
+  local cid="${_NK_COLS[1]:-}" fname="${_NK_COLS[2]:-}" orcid="${_NK_COLS[3]:-}"
+  local affil="${_NK_COLS[4]:-}" fhint="${_NK_COLS[6]:-}" deg="${_NK_COLS[8]:-}"
+  local pdoc="${_NK_COLS[9]:-}" hon="${_NK_COLS[10]:-}" phd_yr="${_NK_COLS[11]:-}"
+  local brd="${_NK_COLS[12]:-}" gr="${_NK_COLS[14]:-}" cyr="${_NK_COLS[16]:-}"
+  local seed="${_NK_COLS[17]:-}"
   [[ -n "${phd_yr}" ]] || phd_yr="-1"; [[ -n "${gr}" ]] || gr="0"
   [[ -n "${cyr}" ]] || cyr="2026"; [[ -n "${seed}" ]] || seed="9e3779b97f4a7c15f39cc0605cedc834"
   local frow="" brow="" prow="" grow="" iqrow="" h_now="" y_now="" rec_vel="" con_hm="" peer_z=""
   frow="$(naoko_model_resolve_field "${fields_tsv}" "${fhint}" "${works_tsv}")" || return 1
   brow="$(naoko_model_compute_baseline "${works_tsv}" "${frow}" "${cyr}" "${phd_yr}")" || return 1
   prow="$(naoko_model_project_horizon "${works_tsv}" "${frow}" "${brow}" "${cyr}" "${horizon_t}" "${mc_runs}" "${seed}")" || return 1
-  h_now="$(printf '%s\n' "${brow}" | cut -f4)"; y_now="$(printf '%s\n' "${brow}" | cut -f7)"
-  rec_vel="$(printf '%s\n' "${brow}" | cut -f14)"; con_hm="$(printf '%s\n' "${prow}" | cut -f24)"
+  naoko_core_tsv_split "${brow}"
+  h_now="${_NK_COLS[4]:-}"; y_now="${_NK_COLS[7]:-}"; rec_vel="${_NK_COLS[14]:-}"
+  naoko_core_tsv_split "${prow}"; con_hm="${_NK_COLS[24]:-}"
   grow="$(naoko_model_gaussian_placements "${frow}" "${h_now}" "${y_now}" "${con_hm}" "${horizon_t}")" || return 1
-  peer_z="$(printf '%s\n' "${grow}" | cut -f10)"
+  naoko_core_tsv_split "${grow}"; peer_z="${_NK_COLS[10]:-}"
   iqrow="$(naoko_model_synthetic_psychometrics "${frow}" "${deg}" "${pdoc}" "${hon}" "${brd}" "${gr}" "${rec_vel}" "${peer_z}")" || return 1
   printf 'CANDIDATE\t%s\t%s\t%s\t%s\nFIELD\t%s\nBASELINE\t%s\nPROJECTION\t%d\t%s\nGAUSSIANS\t%s\nPSYCHOMETRICS\t%s\n' \
     "${cid}" "${fname}" "${orcid}" "${affil}" "${frow}" "${brow}" "${horizon_t}" "${prow}" "${grow}" "${iqrow}"
