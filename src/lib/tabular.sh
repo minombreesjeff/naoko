@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lib/tabular.sh - Pure Bash 3.2 + POSIX awk spreadsheet & bibliographic processor
+# src/lib/tabular.sh - Pure Bash 3.2 + POSIX awk spreadsheet & bibliographic processor
 # Supports CSV, TSV, Excel .xlsx, OpenDocument .ods, SpreadsheetML .xml, BibTeX .bib, RIS .ris
 # Keep only function and readonly constant definitions here (zero top-level execution).
 
@@ -561,16 +561,44 @@ END {
 }
 '
 
+naoko_tab_read_clean() {
+  local fpath="${1:-}" max_b="${2:-${NAOKO_TAB_MAX_BYTES}}" max_ln="${3:-0}"
+  LC_ALL=C od -An -v -tx1 "${fpath}" 2>/dev/null \
+    | LC_ALL=C awk -v cap="${max_b}" -v mln="${max_ln}" '
+      BEGIN { for (i = 1; i <= 255; i++) m[sprintf("%02x", i)] = sprintf("%c", i) }
+      {
+        h = tolower($0); gsub(/[[:space:]]/, "", h); tot += length(h)
+        if (tot > (cap + 0) * 2) exit 0
+        for (k = 1; k < length(h); k += 2) {
+          x = substr(h, k, 2)
+          if (x == "00") continue
+          if (x in m) {
+            out = out m[x]
+            if (x == "0a" && mln > 0) {
+              ln++
+              if (ln >= mln) { printf "%s", out; out = ""; exit 0 }
+            }
+            if (length(out) >= 4096) { printf "%s", out; out = "" }
+          }
+        }
+      }
+      END { if (out != "") printf "%s", out }'
+}
+
 naoko_tab_check_file_bounds() {
   local fpath="${1:-}"
   local max_b="${2:-${NAOKO_TAB_MAX_BYTES}}"
-  case "${fpath}" in ''|*..*|*[[:cntrl:]]*) printf 'ERR\tEACCES\tunsafe_tabular_path\n' >&2; return 1 ;; esac
+  case "${fpath}" in
+    ''|*..*|*[[:cntrl:]]*) printf 'ERR\tEACCES\tunsafe_tabular_path\n' >&2; return 1 ;;
+  esac
   [[ -f "${fpath}" && -r "${fpath}" && ! -L "${fpath}" ]] || {
     printf 'ERR\tENOENT\tunreadable_or_symlink_tabular_file\n' >&2
     return 1
   }
   local fsize=""
-  fsize="$(LC_ALL=C wc -c < "${fpath}" | tr -d '[:space:]')"
+  fsize="$(LC_ALL=C od -An -v -tx1 "${fpath}" 2>/dev/null | LC_ALL=C awk -v cap="${max_b}" '
+    { gsub(/[[:space:]]/, ""); n += length($0); if (n > (cap + 0) * 2) exit 0 }
+    END { printf "%.0f\n", (n - (n % 2)) / 2 }')"
   if [[ "${fsize}" -gt "${max_b}" ]]; then
     printf 'ERR\tE2BIG\ttabular_file_exceeds_%d_bytes\n' "${max_b}" >&2
     return 1
@@ -582,12 +610,14 @@ naoko_tab_detect_format() {
   local fpath="${1:-}"
   naoko_tab_check_file_bounds "${fpath}" || return 1
   local ext="${fpath##*.}"
-  ext="$(printf '%s' "${ext}" | LC_ALL=C tr 'A-Z' 'a-z')"
+  ext="$(naoko_core_tolower "${ext}")"
   local magic_hex=""
   if command -v od >/dev/null 2>&1; then
-    magic_hex="$(LC_ALL=C od -An -tx1 -N4 "${fpath}" 2>/dev/null | tr -d '[:space:]')"
+    magic_hex="$(LC_ALL=C od -An -v -tx1 -N4 "${fpath}" 2>/dev/null || true)"
+    magic_hex="${magic_hex//[[:space:]]/}"
+    magic_hex="$(naoko_core_tolower "${magic_hex}")"
   fi
-  if [[ "${magic_hex}" == "504b0304" ]]; then
+  if [[ "${magic_hex}" == "504b0304" || "${magic_hex}" == "504b0506" ]]; then
     if [[ "${ext}" == "ods" ]]; then printf 'ods\n'; else printf 'xlsx\n'; fi
     return 0
   fi
@@ -599,7 +629,7 @@ naoko_tab_detect_format() {
     ris) printf 'ris\n'; return 0 ;;
   esac
   local head_sample=""
-  head_sample="$(LC_ALL=C head -n 5 "${fpath}" 2>/dev/null || true)"
+  head_sample="$(naoko_tab_read_clean "${fpath}" 4096 5 || true)"
   case "${head_sample}" in
     *'<?xml'*|*'<Workbook'*|*'<table:table'*) printf 'xml\n' ;;
     *'@article'*|*'@ARTICLE'*|*'@inproceedings'*) printf 'bibtex\n' ;;
@@ -612,48 +642,24 @@ naoko_tab_detect_format() {
 naoko_tab_safe_unzip_member() {
   local archive="${1:-}" member="${2:-}" allow_missing="${3:-0}"
   naoko_tab_check_file_bounds "${archive}" || return 1
-  command -v unzip >/dev/null 2>&1 || { printf 'ERR\tENOSYS\tunzip_not_installed\n' >&2; return 1; }
-  case "${member}" in ''|*..*|/*|*[!A-Za-z0-9_./-]*) return 1 ;; esac
-  local comp_sz="" byte_cap=0 rc=0
-  comp_sz="$(LC_ALL=C wc -c < "${archive}" | tr -d '[:space:]')"
-  [[ "${comp_sz}" -gt 0 ]] || comp_sz=1
-  byte_cap=$((comp_sz * 25 + 65536))
-  if [[ "${byte_cap}" -gt "${NAOKO_TAB_MAX_UNZIP_BYTES}" ]]; then
-    byte_cap="${NAOKO_TAB_MAX_UNZIP_BYTES}"
-  fi
-  LC_ALL=C unzip -p "${archive}" "${member}" 2>/dev/null \
-    | LC_ALL=C tr -d '\000' \
-    | LC_ALL=C awk -v cap="${byte_cap}" '{
-      tot += length($0) + 1
-      if (tot > (cap + 0)) { exit 65 }
-      print
-    }' || rc=$?
-  [[ "${rc}" -eq 0 ]] && return 0
-  if [[ "${rc}" -eq 65 ]]; then
-    printf 'ERR\tE2BIG\tzip_decompression_ratio_cap_exceeded\n' >&2
+  if [[ -z "${_NAOKO_COMPRESS_SH_LOADED:-}" ]]; then
+    printf 'ERR\tESTATE\tlib_compress_sh_not_loaded\n' >&2
     return 1
   fi
-  if [[ "${allow_missing}" == "1" ]] && LC_ALL=C unzip -l "${archive}" >/dev/null 2>&1; then
-    if ! LC_ALL=C unzip -l "${archive}" 2>/dev/null | _NT_M="${member}" LC_ALL=C awk '
-      BEGIN { m = ENVIRON["_NT_M"]; L = length(m) }
-      { sub(/\r$/, ""); if (length($0) > L && substr($0, length($0) - L) == (" " m)) { f = 1; exit 0 } }
-      END { exit (f ? 0 : 1) }'; then
-      return 0
-    fi
-  fi
-  printf 'ERR\tEZIP\tzip_member_extract_failed:%s\n' "${member}" >&2
-  return 1
+  naoko_compress_unzip_member "${archive}" "${member}" "${allow_missing}" \
+    "${NAOKO_TAB_MAX_BYTES}" "${NAOKO_TAB_MAX_UNZIP_BYTES}"
 }
 
 naoko_tab_parse_dsv() {
   local fpath="${1:-}"
   local delim="${2:-,}"
   naoko_tab_check_file_bounds "${fpath}" || return 1
-  LC_ALL=C tr -d '\000' < "${fpath}" | _NT_DELIM="${delim}" LC_ALL=C awk \
-    -v max_bytes="${NAOKO_TAB_MAX_BYTES}" \
-    -v max_rows="${NAOKO_TAB_MAX_ROWS}" \
-    -v max_cols="${NAOKO_TAB_MAX_COLS}" \
-    "${_NAOKO_TAB_AWK_DSV}" || {
+  naoko_tab_read_clean "${fpath}" "${NAOKO_TAB_MAX_BYTES}" 0 \
+    | _NT_DELIM="${delim}" LC_ALL=C awk \
+      -v max_bytes="${NAOKO_TAB_MAX_BYTES}" \
+      -v max_rows="${NAOKO_TAB_MAX_ROWS}" \
+      -v max_cols="${NAOKO_TAB_MAX_COLS}" \
+      "${_NAOKO_TAB_AWK_DSV}" || {
     printf 'ERR\tETAB\tdsv_parse_failed\n' >&2
     return 1
   }
@@ -662,7 +668,7 @@ naoko_tab_parse_dsv() {
 naoko_tab_parse_xml_sheet() {
   local fpath="${1:-}"
   naoko_tab_check_file_bounds "${fpath}" || return 1
-  LC_ALL=C tr -d '\000' < "${fpath}" | LC_ALL=C awk \
+  naoko_tab_read_clean "${fpath}" "${NAOKO_TAB_MAX_UNZIP_BYTES}" 0 | LC_ALL=C awk \
     -v max_bytes="${NAOKO_TAB_MAX_UNZIP_BYTES}" \
     -v max_rows="${NAOKO_TAB_MAX_ROWS}" \
     -v max_cols="${NAOKO_TAB_MAX_COLS}" \
@@ -677,11 +683,24 @@ naoko_tab_parse_xlsx() {
   local fpath="${1:-}"
   local tmp_dir="${2:-}"
   naoko_tab_check_file_bounds "${fpath}" || return 1
-  [[ -n "${tmp_dir}" && -d "${tmp_dir}" ]] || { printf 'ERR\tEINVAL\tmissing_xlsx_tmpdir\n' >&2; return 1; }
+  [[ -n "${tmp_dir}" && -d "${tmp_dir}" ]] || {
+    printf 'ERR\tEINVAL\tmissing_xlsx_tmpdir\n' >&2
+    return 1
+  }
   local ss_xml="${tmp_dir}/_nt_ss.xml" sh_xml="${tmp_dir}/_nt_sh1.xml" rc=0
-  naoko_tab_safe_unzip_member "${fpath}" "xl/sharedStrings.xml" 1 > "${ss_xml}" || { rm -f "${ss_xml}"; return 1; }
-  naoko_tab_safe_unzip_member "${fpath}" "xl/worksheets/sheet1.xml" > "${sh_xml}" || { rm -f "${ss_xml}" "${sh_xml}"; return 1; }
-  [[ -s "${sh_xml}" ]] || { rm -f "${ss_xml}" "${sh_xml}"; printf 'ERR\tEXML\tempty_xlsx_sheet1\n' >&2; return 1; }
+  naoko_tab_safe_unzip_member "${fpath}" "xl/sharedStrings.xml" 1 > "${ss_xml}" || {
+    rm -f "${ss_xml}"
+    return 1
+  }
+  naoko_tab_safe_unzip_member "${fpath}" "xl/worksheets/sheet1.xml" > "${sh_xml}" || {
+    rm -f "${ss_xml}" "${sh_xml}"
+    return 1
+  }
+  [[ -s "${sh_xml}" ]] || {
+    rm -f "${ss_xml}" "${sh_xml}"
+    printf 'ERR\tEXML\tempty_xlsx_sheet1\n' >&2
+    return 1
+  }
   LC_ALL=C awk -v max_bytes="${NAOKO_TAB_MAX_UNZIP_BYTES}" \
     -v max_rows="${NAOKO_TAB_MAX_ROWS}" -v max_cols="${NAOKO_TAB_MAX_COLS}" \
     "${_NAOKO_TAB_AWK_XML_HELPERS}${_NAOKO_TAB_AWK_XLSX}" "${ss_xml}" "${sh_xml}" || rc=$?
@@ -693,10 +712,20 @@ naoko_tab_parse_ods() {
   local fpath="${1:-}"
   local tmp_dir="${2:-}"
   naoko_tab_check_file_bounds "${fpath}" || return 1
-  [[ -n "${tmp_dir}" && -d "${tmp_dir}" ]] || { printf 'ERR\tEINVAL\tmissing_ods_tmpdir\n' >&2; return 1; }
+  [[ -n "${tmp_dir}" && -d "${tmp_dir}" ]] || {
+    printf 'ERR\tEINVAL\tmissing_ods_tmpdir\n' >&2
+    return 1
+  }
   local ods_xml="${tmp_dir}/_nt_ods.xml" rc=0
-  naoko_tab_safe_unzip_member "${fpath}" "content.xml" > "${ods_xml}" || { rm -f "${ods_xml}"; return 1; }
-  [[ -s "${ods_xml}" ]] || { rm -f "${ods_xml}"; printf 'ERR\tEXML\tempty_ods_content\n' >&2; return 1; }
+  naoko_tab_safe_unzip_member "${fpath}" "content.xml" > "${ods_xml}" || {
+    rm -f "${ods_xml}"
+    return 1
+  }
+  [[ -s "${ods_xml}" ]] || {
+    rm -f "${ods_xml}"
+    printf 'ERR\tEXML\tempty_ods_content\n' >&2
+    return 1
+  }
   naoko_tab_parse_xml_sheet "${ods_xml}" || rc=$?
   rm -f "${ods_xml}"
   return "${rc}"
@@ -711,12 +740,14 @@ naoko_tab_ingest_works() {
   case "${fmt}" in
     bibtex)
       naoko_tab_check_file_bounds "${fpath}" || return 1
-      LC_ALL=C tr -d '\000' < "${fpath}" | _NT_SURNAME="${author_surname}" LC_ALL=C awk "${_NAOKO_TAB_AWK_BIBTEX}"
+      naoko_tab_read_clean "${fpath}" "${NAOKO_TAB_MAX_BYTES}" 0 \
+        | _NT_SURNAME="${author_surname}" LC_ALL=C awk "${_NAOKO_TAB_AWK_BIBTEX}"
       return $?
       ;;
     ris)
       naoko_tab_check_file_bounds "${fpath}" || return 1
-      LC_ALL=C tr -d '\000' < "${fpath}" | _NT_SURNAME="${author_surname}" LC_ALL=C awk "${_NAOKO_TAB_AWK_RIS}"
+      naoko_tab_read_clean "${fpath}" "${NAOKO_TAB_MAX_BYTES}" 0 \
+        | _NT_SURNAME="${author_surname}" LC_ALL=C awk "${_NAOKO_TAB_AWK_RIS}"
       return $?
       ;;
     csv)  raw_tsv="$(naoko_tab_parse_dsv "${fpath}" ",")" || return 1 ;;
@@ -727,9 +758,7 @@ naoko_tab_ingest_works() {
     *)    printf 'ERR\tEINVAL\tunsupported_format:%s\n' "${fmt}" >&2; return 1 ;;
   esac
   [[ -n "${raw_tsv}" ]] || return 0
-  _NT_SURNAME="${author_surname}" LC_ALL=C awk "${_NAOKO_TAB_AWK_MAP_WORKS}" <<EOF_RAW
-${raw_tsv}
-EOF_RAW
+  printf '%s\n' "${raw_tsv}" | _NT_SURNAME="${author_surname}" LC_ALL=C awk "${_NAOKO_TAB_AWK_MAP_WORKS}"
 }
 
 naoko_tab_sanitize_cell() {
