@@ -720,20 +720,42 @@ naoko_core_validate_cv_enum() {
   esac
 }
 
+naoko_core_resolve_tmp_root() {
+  local raw_tmp="${TMPDIR:-/tmp}" phys_tmp="" phys_home=""
+  case "${raw_tmp}" in ''|*[[:cntrl:]]*|*../*|*/..|..) raw_tmp="/tmp" ;; esac
+  while [[ "${raw_tmp}" == */ && "${raw_tmp}" != "/" ]]; do raw_tmp="${raw_tmp%/}"; done
+  case "${raw_tmp}" in ''|/) raw_tmp="/tmp" ;; /*) ;; *) raw_tmp="/tmp" ;; esac
+  [[ -d "${raw_tmp}" && ! -L "${raw_tmp}" ]] || raw_tmp="/tmp"
+  phys_tmp="$(cd -P -- "${raw_tmp}" 2>/dev/null && pwd -P)" || phys_tmp="/tmp"
+  if [[ -n "${HOME:-}" && -d "${HOME}" ]]; then
+    phys_home="$(cd -P -- "${HOME}" 2>/dev/null && pwd -P || true)"
+  fi
+  if [[ -z "${phys_tmp}" || "${phys_tmp}" == "/" || "${phys_tmp}" == "${phys_home}" ]]; then
+    phys_tmp="$(cd -P -- "/tmp" 2>/dev/null && pwd -P)" || return 1
+  fi
+  [[ -n "${phys_tmp}" && "${phys_tmp}" != "/" && "${phys_tmp}" != "${phys_home}" ]] || return 1
+  printf '%s\n' "${phys_tmp}"
+}
+
 naoko_core_mktemp_dir() {
-  local base_tmp="${TMPDIR:-/tmp}" attempt=0 d=""
-  base_tmp="${base_tmp%/}"
-  case "${base_tmp}" in /*) ;; *) base_tmp="/tmp" ;; esac
-  [[ -d "${base_tmp}" && ! -L "${base_tmp}" ]] || base_tmp="/tmp"
+  local phys_tmp="" attempt=0 d="" canary=""
+  phys_tmp="$(naoko_core_resolve_tmp_root)" || {
+    printf 'ERR\tEIO\tunsafe_tmp_root\n' >&2
+    return 1
+  }
   while [[ "${attempt}" -lt 32 ]]; do
     attempt=$((attempt + 1))
-    d="${base_tmp}/naoko.$$.${RANDOM:-0}.${attempt}"
+    d="${phys_tmp}/naoko.$$.${RANDOM:-0}.${attempt}"
     if ( umask 077 && mkdir -- "${d}" ) 2>/dev/null; then
-      if [[ -d "${d}" && ! -L "${d}" ]] && chmod 700 "${d}" 2>/dev/null; then
+      canary="${d}/.naoko_scratch_canary"
+      if [[ -d "${d}" && ! -L "${d}" && -O "${d}" ]] \
+         && chmod 700 -- "${d}" 2>/dev/null \
+         && ( set -C; umask 077; printf '%s\n' "$$" > "${canary}" ) 2>/dev/null; then
         printf '%s\n' "${d}"
         return 0
       fi
-      rm -rf -- "${d}" 2>/dev/null || true
+      [[ -f "${canary}" && ! -L "${canary}" ]] && rm -f -- "${canary:?}" 2>/dev/null || true
+      rmdir -- "${d:?}" 2>/dev/null || true
     fi
   done
   printf 'ERR\tEIO\tmktemp_dir_failed\n' >&2
@@ -741,17 +763,47 @@ naoko_core_mktemp_dir() {
 }
 
 naoko_core_cleanup_dir() {
-  local dir="${1:-}"
+  local dir="${1:-}" parent="" base="" phys_parent="" phys_home=""
   [[ -n "${dir}" ]] || return 0
+  while [[ "${dir}" == */ && "${dir}" != "/" ]]; do dir="${dir%/}"; done
   case "${dir}" in
-    /|.|..|"${HOME:-/}"|*/../*) return 1 ;;
-    */naoko.*)
-      if [[ -d "${dir}" && ! -L "${dir}" ]]; then
-        rm -rf -- "${dir}"
-      fi
-      ;;
+    ''|/|.|..|*[[:cntrl:]]*|../*|*/../*|*/..) return 1 ;;
+    /*/*) ;;
+    *) return 1 ;;
   esac
-  return 0
+  parent="${dir%/*}"
+  base="${dir##*/}"
+  case "${base}" in
+    naoko.[0-9]*.[0-9]*.[0-9]*) ;;
+    *) return 1 ;;
+  esac
+  [[ -n "${parent}" && -d "${parent}" && ! -L "${parent}" ]] || return 1
+  phys_parent="$(cd -P -- "${parent}" 2>/dev/null && pwd -P)" || return 1
+  if [[ -n "${HOME:-}" && -d "${HOME}" ]]; then
+    phys_home="$(cd -P -- "${HOME}" 2>/dev/null && pwd -P || true)"
+  fi
+  [[ "${phys_parent}" != "/" && "${phys_parent}" != "${phys_home}" ]] || return 1
+  [[ "${dir}" == "${phys_parent}/${base}" ]] || return 1
+  [[ -d "${dir}" && ! -L "${dir}" && -O "${dir}" ]] || return 1
+  [[ -f "${dir}/.naoko_scratch_canary" && ! -L "${dir}/.naoko_scratch_canary" ]] || return 1
+  rm -rf -- "${dir:?}"
+}
+
+naoko_core_is_protected_write_path() {
+  local check_p="${1:-}"
+  _NC_WP="${check_p}" LC_ALL=C awk 'BEGIN {
+    p = tolower(ENVIRON["_NC_WP"])
+    if (substr(p, length(p), 1) != "/") { p = p "/" }
+    forb = "/.git/|/.aws/|/.gnupg/|/.ssh/|/.mozilla/|/.librewolf/|/.waterfox/|/.var/app/|/snap/firefox/"
+    forb = forb "|/.config/google-chrome/|/.config/chromium/|/.config/bravesoftware/|/.config/microsoft-edge/"
+    forb = forb "|/.config/vivaldi/|/.config/opera/|/appdata/|/library/application support/"
+    forb = forb "|/library/containers/|/library/cookies/|/library/keychains/|/library/safari/"
+    n = split(forb, A, "|")
+    for (i = 1; i <= n; i++) {
+      if (A[i] != "" && index(p, A[i]) > 0) { exit 0 }
+    }
+    exit 1
+  }' </dev/null
 }
 
 naoko_core_atomic_write() {
@@ -762,6 +814,10 @@ naoko_core_atomic_write() {
       return 1
       ;;
   esac
+  if naoko_core_is_protected_write_path "${dest}"; then
+    printf 'ERR\tEOC4\tprotected_write_destination_forbidden\n' >&2
+    return 1
+  fi
   if [[ -L "${dest}" || ( -e "${dest}" && ! -f "${dest}" ) ]]; then
     printf 'ERR\tES3\trefusing_to_overwrite_non_regular_file\n' >&2
     return 1
@@ -772,7 +828,12 @@ naoko_core_atomic_write() {
   [[ -d "${parent_dir}" ]] || { printf 'ERR\tENOENT\tmissing_parent_directory\n' >&2; return 1; }
   phys_parent="$(cd -P -- "${parent_dir}" 2>/dev/null && pwd -P)" || return 1
   target="${phys_parent}/${base_name}"
+  if naoko_core_is_protected_write_path "${target}"; then
+    printf 'ERR\tEOC4\tprotected_write_destination_forbidden\n' >&2
+    return 1
+  fi
   payload="$(LC_ALL=C awk -v cap="${NAOKO_CORE_MAX_WRITE_BYTES}" '
+    BEGIN { err = 0 }
     {
       tot += length($0) + 1
       if (tot > (cap + 0)) { err = 2; exit 2 }
@@ -792,13 +853,13 @@ naoko_core_atomic_write() {
     return 1
   fi
   if [[ -f "${target}" && ! -L "${target}" ]]; then
-    rm -f -- "${target}" || return 1
+    rm -f -- "${target:?}" || return 1
   fi
   ( set -C; umask 077; printf '%s' "${payload}" > "${target}" ) 2>/dev/null || {
     printf 'ERR\tEIO\tatomic_write_open_failed\n' >&2
     return 1
   }
-  chmod "${mode}" "${target}" 2>/dev/null || { rm -f -- "${target}"; return 1; }
+  chmod "${mode}" "${target}" 2>/dev/null || { rm -f -- "${target:?}"; return 1; }
   return 0
 }
 

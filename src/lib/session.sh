@@ -133,7 +133,7 @@ naoko_session_check_mode_owner_only() {
       *) return 1 ;;
     esac
   fi
-  ls_perm="$(LC_ALL=C ls -ld "${fpath}" 2>/dev/null | awk '{print substr($1, 5, 6)}')"
+  ls_perm="$(LC_ALL=C ls -ld "${fpath}" 2>/dev/null | LC_ALL=C awk '{print substr($1, 5, 6)}')"
   [[ "${ls_perm}" == "------" ]]
 }
 
@@ -171,7 +171,7 @@ naoko_session_validate_path() {
     printf 'ERR\tES4\tsession_vault_file_must_be_chmod_0600\n' >&2
     return 1
   fi
-  fsize="$(LC_ALL=C od -An -v -tx1 "${canon}" 2>/dev/null | LC_ALL=C awk -v cap="${max_b}" '
+  fsize="$(LC_ALL=C od -An -v -tx1 < "${canon}" 2>/dev/null | LC_ALL=C awk -v cap="${max_b}" '
     { gsub(/[[:space:]]/, ""); n += length($0); if (n > (cap + 0) * 2) exit 0 }
     END { printf "%.0f\n", (n - (n % 2)) / 2 }')"
   if [[ "${fsize}" -gt "${max_b}" ]]; then
@@ -224,7 +224,7 @@ naoko_session_curl_quote() {
 
 naoko_session_read_clean() {
   local fpath="${1:-}" first_line_only="${2:-0}"
-  LC_ALL=C od -An -v -tx1 "${fpath}" 2>/dev/null | LC_ALL=C awk -v one="${first_line_only}" '
+  LC_ALL=C od -An -v -tx1 < "${fpath}" 2>/dev/null | LC_ALL=C awk -v one="${first_line_only}" '
     BEGIN { for (i = 1; i <= 255; i++) m[sprintf("%02x", i)] = sprintf("%c", i) }
     {
       h = tolower($0); gsub(/[[:space:]]/, "", h)

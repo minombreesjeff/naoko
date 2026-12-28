@@ -316,6 +316,8 @@ naoko_model_resolve_field() {
   if [[ -n "${works_tsv}" && -f "${works_tsv}" && -r "${works_tsv}" ]]; then
     target_works="${works_tsv}"
   fi
+  case "${fields_tsv}" in /*) ;; *=*) fields_tsv="./${fields_tsv}" ;; esac
+  case "${target_works}" in /*) ;; *=*) target_works="./${target_works}" ;; esac
   _NM_HINT="${field_hint}" LC_ALL=C awk -F '\t' -v max_w="${NAOKO_MODEL_MAX_WORKS}" \
     "${_NAOKO_MODELS_AWK_TEXT}${_NAOKO_MODELS_AWK_RESOLVE_FIELD}" \
     "${fields_tsv}" "${target_works}"
@@ -360,7 +362,7 @@ naoko_model_detect_chimera() {
     }
     jacc = (uni > 0) ? (inter / uni) : 0.0
     printf "%d\t%.4f\t%.4f\t%s\t%s\n", (jacc <= (ov_max + 0.0) ? 1 : 0), ent, jacc, d1, d2
-  }' "${works_tsv}"
+  }' < "${works_tsv}"
 }
 
 naoko_model_split_chimera() {
@@ -385,7 +387,7 @@ naoko_model_split_chimera() {
   FNR <= max_w {
     if (_nmod_superdomain($7) == d2) { print $0 > f2 } else { print $0 > f1 }
   }
-  END { close(f1); close(f2) }' "${works_tsv}"
+  END { close(f1); close(f2) }' < "${works_tsv}"
   printf '%s\n%s\n' "${out_dir}/${prefix}_1.tsv" "${out_dir}/${prefix}_2.tsv"
 }
 
@@ -402,7 +404,7 @@ naoko_model_compute_baseline() {
   _NM_FROW="${field_row}" LC_ALL=C awk -F '\t' -v cyr="${current_yr}" -v py="${phd_yr}" \
     -v max_w="${NAOKO_MODEL_MAX_WORKS}" \
     "$(naoko_math_awk_kernel)${_NAOKO_MODELS_AWK_TEXT}${_NAOKO_MODELS_AWK_CITRANK}${_NAOKO_MODELS_AWK_BASELINE}" \
-    "${works_tsv}"
+    < "${works_tsv}"
 }
 
 naoko_model_project_horizon() {
@@ -433,7 +435,7 @@ naoko_model_project_horizon() {
     LC_ALL=C awk -F '\t' -v cyr="${current_yr}" -v hor="${horizon_t}" -v runs="${mc_runs}" \
     -v s1="${s1}" -v s2="${s2}" -v max_w="${NAOKO_MODEL_MAX_WORKS}" \
     "$(naoko_math_awk_kernel)${_NAOKO_MODELS_AWK_TEXT}${_NAOKO_MODELS_AWK_CITRANK}${_NAOKO_MODELS_AWK_PROJECT_MC}" \
-    "${works_tsv}"
+    < "${works_tsv}"
 }
 
 naoko_model_gaussian_placements() {

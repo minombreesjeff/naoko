@@ -200,9 +200,7 @@ END {
     CH[NCH++] = HBUF; HBUF = ""
   }
   TOT_B = TOT_HEX / 2
-  if (TOT_B < 22) { _zc_fail(4) }
-  sig0 = _zle32(0)
-  if (sig0 != 67324752 && sig0 != 101010256) { _zc_fail(4) }
+  if (TOT_B < 22 || _zb(0) != 80 || _zb(1) != 75) { _zc_fail(4) }
   min_p = TOT_B - 65557; if (min_p < 0) { min_p = 0 }
   eocd = -1
   for (p = TOT_B - 22; p >= min_p; p--) {
@@ -223,6 +221,17 @@ END {
       found = 1
       m_meth = _zle16(cp + 10); m_crc = _zle32(cp + 16)
       m_csz = _zle32(cp + 20);  m_usz = _zle32(cp + 24); m_lfh = _zle32(cp + 42)
+      ep = cp + 46 + fn_len; eend = ep + ex_len
+      while (ep + 4 <= eend && ep + 4 <= TOT_B) {
+        eid = _zle16(ep); esz = _zle16(ep + 2); ep += 4
+        if (eid == 1) {
+          eo = ep
+          if (m_usz == 4294967295 && eo + 8 <= ep + esz) { m_usz = _zle32(eo) + _zle32(eo + 4) * 4294967296; eo += 8 }
+          if (m_csz == 4294967295 && eo + 8 <= ep + esz) { m_csz = _zle32(eo) + _zle32(eo + 4) * 4294967296; eo += 8 }
+          if (m_lfh == 4294967295 && eo + 8 <= ep + esz) { m_lfh = _zle32(eo) + _zle32(eo + 4) * 4294967296; eo += 8 }
+        }
+        ep += esz
+      }
       break
     }
     cp += 46 + fn_len + ex_len + cm_len
@@ -408,7 +417,7 @@ fmode == "pack" {
   if (line !~ /^[0-9a-f]*$/) { _zc_fail(4) }
   HBUF = HBUF line
   while (length(HBUF) >= 16384) {
-    for (i = 0; i < 8192; i++) { FB[i] = _cx_hd(substr(HBUF, 2 * i + 1, 2)) }
+    for (i = 0; i < 8192; i++) { FB[i] = _cx_hd(substr(HBUF, 2 * i + 1, 2)); if (FB[i] == 0) _zc_fail(4) }
     HBUF = substr(HBUF, 16385)
     fidx++; _zf_pack_frame(cid, fidx, 8192)
   }
@@ -429,7 +438,7 @@ END {
   if (fmode == "pack" && length(HBUF) > 0) {
     if ((length(HBUF) % 2) != 0) { _zc_fail(4) }
     nf = length(HBUF) / 2
-    for (i = 0; i < nf; i++) { FB[i] = _cx_hd(substr(HBUF, 2 * i + 1, 2)) }
+    for (i = 0; i < nf; i++) { FB[i] = _cx_hd(substr(HBUF, 2 * i + 1, 2)); if (FB[i] == 0) _zc_fail(4) }
     fidx++; _zf_pack_frame(cid, fidx, nf)
   }
 }
@@ -454,7 +463,7 @@ naoko_compress_unzip_member() {
   }
   case "${member}" in ''|*..*|/*|*[!A-Za-z0-9_./-]*) return 1 ;; esac
   local rc=0
-  LC_ALL=C od -An -v -tx1 "${archive}" 2>/dev/null \
+  LC_ALL=C od -An -v -tx1 < "${archive}" 2>/dev/null \
     | _NCZ_MEMBER="${member}" LC_ALL=C awk \
       -v allow_missing="${allow_missing}" -v max_zip_b="${max_zip}" -v max_out_b="${max_out}" \
       "${_NAOKO_CRYPTO_AWK_KERNEL}${_NAOKO_COMPRESS_AWK_INFLATE_CORE}${_NAOKO_COMPRESS_AWK_UNZIP}" || rc=$?
@@ -476,7 +485,7 @@ naoko_compress_pack_file() {
   naoko_compress_require_deps || return 1
   case "${config_id}" in ''|*[!A-Za-z0-9_.-]*) return 1 ;; esac
   [[ -f "${fpath}" && -r "${fpath}" && ! -L "${fpath}" ]] || return 1
-  LC_ALL=C od -An -v -tx1 "${fpath}" 2>/dev/null \
+  LC_ALL=C od -An -v -tx1 < "${fpath}" 2>/dev/null \
     | _NCZ_CID="${config_id}" LC_ALL=C awk -v fmode="pack" \
       "${_NAOKO_CRYPTO_AWK_KERNEL}${_NAOKO_COMPRESS_AWK_INFLATE_CORE}${_NAOKO_COMPRESS_AWK_FRAMES}"
 }

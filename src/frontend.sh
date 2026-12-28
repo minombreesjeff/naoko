@@ -67,7 +67,7 @@ naoko_usage() {
 naoko_allowed_fields_csv() {
   LC_ALL=C awk -F '\t' '!/^[[:space:]]*(#|$)/ && NF == 17 {
     out = (out == "") ? $1 : (out "," $1)
-  } END { printf "%s\n", out }' "${NAOKO_CONFIG_FIELDS}"
+  } END { printf "%s\n", out }' < "${NAOKO_CONFIG_FIELDS}"
 }
 
 naoko_validate_field_code() {
@@ -82,7 +82,7 @@ naoko_validate_field_code() {
   fi
   if _NK_FLD="${lc}" LC_ALL=C awk -F '\t' '
     !/^[[:space:]]*(#|$)/ && NF == 17 && $1 == ENVIRON["_NK_FLD"] { ok = 1; exit 0 }
-    END { exit (ok ? 0 : 1) }' "${NAOKO_CONFIG_FIELDS}"; then
+    END { exit (ok ? 0 : 1) }' < "${NAOKO_CONFIG_FIELDS}"; then
     printf '%s\n' "${lc}"
     return 0
   fi
@@ -275,7 +275,7 @@ naoko_fetch_works_for_author() {
     S2:*) raw_stream="$(naoko_fetch_s2_works "${resp}" "${author_id}" "${u_ua}" "${u_ck}" "${v_dir}")" || rc=$? ;;
     *)    raw_stream="$(naoko_fetch_oa_works "${resp}" "${author_id}" "${u_ua}" "${u_ck}" "${v_dir}")" || rc=$? ;;
   esac
-  rm -f -- "${resp}"
+  rm -f -- "${resp:?}"
   if [[ "${rc}" -ne 0 ]]; then
     : > "${out_works}"
     return 1

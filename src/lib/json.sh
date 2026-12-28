@@ -446,7 +446,7 @@ naoko_json_validate() {
   case "${max_d}" in ''|*[!0-9]*) return 1 ;; esac
   if [[ "${src}" != "-" ]]; then
     [[ -f "${src}" && -r "${src}" ]] || { printf 'ERR\tENOENT\tmissing_json_file\n' >&2; return 1; }
-    LC_ALL=C od -An -v -tx1 "${src}" 2>/dev/null | LC_ALL=C awk -v max_bytes="${max_b}" -v max_depth="${max_d}" \
+    LC_ALL=C od -An -v -tx1 < "${src}" 2>/dev/null | LC_ALL=C awk -v max_bytes="${max_b}" -v max_depth="${max_d}" \
       -v validate_only=1 "${_NAOKO_JSON_AWK_FSM}"
     return $?
   fi
@@ -463,7 +463,7 @@ naoko_json_flatten() {
   local rc=0
   if [[ "${src}" != "-" ]]; then
     [[ -f "${src}" && -r "${src}" ]] || { printf 'ERR\tENOENT\tmissing_json_file\n' >&2; return 1; }
-    LC_ALL=C od -An -v -tx1 "${src}" 2>/dev/null | LC_ALL=C awk -v max_bytes="${max_b}" -v max_depth="${max_d}" \
+    LC_ALL=C od -An -v -tx1 < "${src}" 2>/dev/null | LC_ALL=C awk -v max_bytes="${max_b}" -v max_depth="${max_d}" \
       -v validate_only=0 "${_NAOKO_JSON_AWK_FSM}" || rc=$?
   else
     LC_ALL=C od -An -v -tx1 2>/dev/null | LC_ALL=C awk -v max_bytes="${max_b}" -v max_depth="${max_d}" \

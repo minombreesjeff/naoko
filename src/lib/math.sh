@@ -465,6 +465,7 @@ naoko_math_bayes_bivar_step() {
 
 naoko_math_shannon_entropy() {
   LC_ALL=C awk -v max_rows="${NAOKO_MATH_MAX_STREAM_ROWS}" '
+  BEGIN { err_code = 0 }
   NF > 0 {
     for (i = 1; i <= NF; i++) {
       if ($i !~ /^[0-9]+([.][0-9]+)?$/) { err_code = 2; exit 2 }
@@ -495,6 +496,7 @@ naoko_math_shannon_entropy() {
 
 naoko_math_stream_stats() {
   LC_ALL=C awk -v max_rows="${NAOKO_MATH_MAX_STREAM_ROWS}" "${_NAOKO_MATH_AWK_KERNEL}"'
+  BEGIN { err_code = 0 }
   /^[[:space:]]*$/ { next }
   {
     if ($1 !~ /^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9][0-9]?[0-9]?)?$/) { err_code = 2; exit 2 }

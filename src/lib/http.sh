@@ -318,10 +318,10 @@ naoko_http_resolve_and_pin_ip() {
     fi
   fi
   if [[ -z "${raw_ips}" ]] && command -v dscacheutil >/dev/null 2>&1; then
-    raw_ips="$(LC_ALL=C dscacheutil -q host -a name "${host}" 2>/dev/null | awk '/^(ip|ipv6)_address:/{print $2}' || true)"
+    raw_ips="$(LC_ALL=C dscacheutil -q host -a name "${host}" 2>/dev/null | LC_ALL=C awk '/^(ip|ipv6)_address:/{print $2}' || true)"
   fi
   if [[ -z "${raw_ips}" ]] && command -v host >/dev/null 2>&1; then
-    raw_ips="$(LC_ALL=C host "${host}" 2>/dev/null | awk '/has address/{print $NF} /has IPv6 address/{print $NF}' || true)"
+    raw_ips="$(LC_ALL=C host "${host}" 2>/dev/null | LC_ALL=C awk '/has address/{print $NF} /has IPv6 address/{print $NF}' || true)"
   fi
   if [[ -z "${raw_ips}" ]]; then
     printf 'ERR\tES3\tdns_resolution_failed_or_empty:%s\n' "${host}" >&2
@@ -584,11 +584,11 @@ naoko_http_send() {
     http_code="$(printf '%s\n' "${cfg_stdin}" \
       | "${curl_bin}" "${curl_args[@]}" --config - 2>/dev/null)" || curl_rc=$?
     if [[ -f "${out_file}" ]]; then
-      fsz="$(LC_ALL=C od -An -v -tx1 "${out_file}" 2>/dev/null | LC_ALL=C awk -v cap="${max_b}" '
+      fsz="$(LC_ALL=C od -An -v -tx1 < "${out_file}" 2>/dev/null | LC_ALL=C awk -v cap="${max_b}" '
         { gsub(/[[:space:]]/, ""); n += length($0); if (n > (cap + 0) * 2) exit 0 }
         END { printf "%.0f\n", (n - (n % 2)) / 2 }')"
       if [[ "${fsz}" -gt "${max_b}" ]]; then
-        rm -f "${out_file}"; printf 'ERR\tES5\thttp_response_exceeded_%d_bytes\n' "${max_b}" >&2; return 1
+        rm -f -- "${out_file:?}"; printf 'ERR\tES5\thttp_response_exceeded_%d_bytes\n' "${max_b}" >&2; return 1
       fi
     fi
     case "${http_code}" in
@@ -653,7 +653,7 @@ naoko_http_parse_html_snippets() {
     printf 'ERR\tENOENT\tmissing_html_file\n' >&2
     return 1
   }
-  LC_ALL=C od -An -v -tx1 "${html_file}" 2>/dev/null | LC_ALL=C awk '
+  LC_ALL=C od -An -v -tx1 < "${html_file}" 2>/dev/null | LC_ALL=C awk '
     BEGIN { for (i = 1; i <= 255; i++) m[sprintf("%02x", i)] = sprintf("%c", i) }
     {
       h = tolower($0); gsub(/[[:space:]]/, "", h); tot += length(h)

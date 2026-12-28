@@ -563,7 +563,7 @@ END {
 
 naoko_tab_read_clean() {
   local fpath="${1:-}" max_b="${2:-${NAOKO_TAB_MAX_BYTES}}" max_ln="${3:-0}"
-  LC_ALL=C od -An -v -tx1 "${fpath}" 2>/dev/null \
+  LC_ALL=C od -An -v -tx1 < "${fpath}" 2>/dev/null \
     | LC_ALL=C awk -v cap="${max_b}" -v mln="${max_ln}" '
       BEGIN { for (i = 1; i <= 255; i++) m[sprintf("%02x", i)] = sprintf("%c", i) }
       {
@@ -596,7 +596,7 @@ naoko_tab_check_file_bounds() {
     return 1
   }
   local fsize=""
-  fsize="$(LC_ALL=C od -An -v -tx1 "${fpath}" 2>/dev/null | LC_ALL=C awk -v cap="${max_b}" '
+  fsize="$(LC_ALL=C od -An -v -tx1 < "${fpath}" 2>/dev/null | LC_ALL=C awk -v cap="${max_b}" '
     { gsub(/[[:space:]]/, ""); n += length($0); if (n > (cap + 0) * 2) exit 0 }
     END { printf "%.0f\n", (n - (n % 2)) / 2 }')"
   if [[ "${fsize}" -gt "${max_b}" ]]; then
@@ -613,7 +613,7 @@ naoko_tab_detect_format() {
   ext="$(naoko_core_tolower "${ext}")"
   local magic_hex=""
   if command -v od >/dev/null 2>&1; then
-    magic_hex="$(LC_ALL=C od -An -v -tx1 -N4 "${fpath}" 2>/dev/null || true)"
+    magic_hex="$(LC_ALL=C od -An -v -tx1 -N4 < "${fpath}" 2>/dev/null || true)"
     magic_hex="${magic_hex//[[:space:]]/}"
     magic_hex="$(naoko_core_tolower "${magic_hex}")"
   fi
@@ -689,22 +689,23 @@ naoko_tab_parse_xlsx() {
   }
   local ss_xml="${tmp_dir}/_nt_ss.xml" sh_xml="${tmp_dir}/_nt_sh1.xml" rc=0
   naoko_tab_safe_unzip_member "${fpath}" "xl/sharedStrings.xml" 1 > "${ss_xml}" || {
-    rm -f "${ss_xml}"
+    rm -f -- "${ss_xml:?}"
     return 1
   }
   naoko_tab_safe_unzip_member "${fpath}" "xl/worksheets/sheet1.xml" > "${sh_xml}" || {
-    rm -f "${ss_xml}" "${sh_xml}"
+    rm -f -- "${ss_xml:?}" "${sh_xml:?}"
     return 1
   }
   [[ -s "${sh_xml}" ]] || {
-    rm -f "${ss_xml}" "${sh_xml}"
+    rm -f -- "${ss_xml:?}" "${sh_xml:?}"
     printf 'ERR\tEXML\tempty_xlsx_sheet1\n' >&2
     return 1
   }
+  case "${ss_xml}" in /*) ;; *=*) ss_xml="./${ss_xml}"; sh_xml="./${sh_xml}" ;; esac
   LC_ALL=C awk -v max_bytes="${NAOKO_TAB_MAX_UNZIP_BYTES}" \
     -v max_rows="${NAOKO_TAB_MAX_ROWS}" -v max_cols="${NAOKO_TAB_MAX_COLS}" \
     "${_NAOKO_TAB_AWK_XML_HELPERS}${_NAOKO_TAB_AWK_XLSX}" "${ss_xml}" "${sh_xml}" || rc=$?
-  rm -f "${ss_xml}" "${sh_xml}"
+  rm -f -- "${ss_xml:?}" "${sh_xml:?}"
   [[ "${rc}" -eq 0 ]] || { printf 'ERR\tEXML\txlsx_parse_or_xxe_rejected\n' >&2; return 1; }
 }
 
@@ -718,16 +719,16 @@ naoko_tab_parse_ods() {
   }
   local ods_xml="${tmp_dir}/_nt_ods.xml" rc=0
   naoko_tab_safe_unzip_member "${fpath}" "content.xml" > "${ods_xml}" || {
-    rm -f "${ods_xml}"
+    rm -f -- "${ods_xml:?}"
     return 1
   }
   [[ -s "${ods_xml}" ]] || {
-    rm -f "${ods_xml}"
+    rm -f -- "${ods_xml:?}"
     printf 'ERR\tEXML\tempty_ods_content\n' >&2
     return 1
   }
   naoko_tab_parse_xml_sheet "${ods_xml}" || rc=$?
-  rm -f "${ods_xml}"
+  rm -f -- "${ods_xml:?}"
   return "${rc}"
 }
 

@@ -245,23 +245,23 @@ function _cq_walk(pgno, depth,   bo, hoff, pt, ncell, i, cptr, cp, plen, rid, X,
     _cq_dispatch()
   }
 }
-BEGIN { HBUF = ""; NCH = 0; TOT_HEX = 0 }
+BEGIN { HBUF = ""; NCH = 0; TOT_HEX = 0; err_c = 0; max_hex = (max_b + 0) * 2 }
 {
   gsub(/[[:space:]]/, "")
   HBUF = HBUF $0
   while (length(HBUF) >= 8192) {
     TOT_HEX += 8192
-    if (TOT_HEX > 16777216) { err_c = 2; exit 2 }
+    if (TOT_HEX > max_hex) { err_c = 2; exit 2 }
     CH[NCH++] = substr(HBUF, 1, 8192)
     HBUF = substr(HBUF, 8193)
   }
 }
 END {
   if (err_c != 0) { exit err_c }
-  if (TOT_HEX > 16777216) { exit 2 }
+  if (TOT_HEX > max_hex) { exit 2 }
   if (length(HBUF) > 0) {
     TOT_HEX += length(HBUF)
-    if (TOT_HEX > 16777216) { err_c = 2; exit 2 }
+    if (TOT_HEX > max_hex) { err_c = 2; exit 2 }
     CH[NCH++] = HBUF
     HBUF = ""
   }
@@ -420,23 +420,23 @@ function _csb_unix_exp(o,   m, raw_e, sign, i, b6, b7, v, e, ux) {
   ux = sign * v + 978307200.0
   return (ux < 1.0) ? 1 : (ux - (ux % 1))
 }
-BEGIN { HBUF = ""; NCH = 0; TOT_HEX = 0 }
+BEGIN { HBUF = ""; NCH = 0; TOT_HEX = 0; err_c = 0; max_hex = (max_b + 0) * 2 }
 {
   gsub(/[[:space:]]/, "")
   HBUF = HBUF $0
   while (length(HBUF) >= 8192) {
     TOT_HEX += 8192
-    if (TOT_HEX > 16777216) { err_c = 2; exit 2 }
+    if (TOT_HEX > max_hex) { err_c = 2; exit 2 }
     CH[NCH++] = substr(HBUF, 1, 8192)
     HBUF = substr(HBUF, 8193)
   }
 }
 END {
   if (err_c != 0) { exit err_c }
-  if (TOT_HEX > 16777216) { exit 2 }
+  if (TOT_HEX > max_hex) { exit 2 }
   if (length(HBUF) > 0) {
     TOT_HEX += length(HBUF)
-    if (TOT_HEX > 16777216) { err_c = 2; exit 2 }
+    if (TOT_HEX > max_hex) { err_c = 2; exit 2 }
     CH[NCH++] = HBUF
     HBUF = ""
   }
@@ -559,8 +559,8 @@ naoko_cook_dump_sqlite() {
   local db="$1" table="$2" rc=0
   [[ -n "${table}" ]] || return 1
   [[ -f "${db}" && -r "${db}" && ! -L "${db}" ]] || return 1
-  LC_ALL=C od -An -v -tx1 "${db}" 2>/dev/null \
-    | _NCK_TABLE="${table}" LC_ALL=C awk "${_NAOKO_COOK_AWK_SQLITE}" || rc=$?
+  LC_ALL=C od -An -v -tx1 < "${db}" 2>/dev/null \
+    | _NCK_TABLE="${table}" LC_ALL=C awk -v max_b="${NAOKO_COOK_MAX_DB_BYTES}" "${_NAOKO_COOK_AWK_SQLITE}" || rc=$?
   if [[ "${rc}" -eq 2 ]]; then
     naoko_core_log_err "cookie_db_exceeds_cap"
     return 1
@@ -571,8 +571,8 @@ naoko_cook_dump_sqlite() {
 naoko_cook_dump_safari() {
   local store="$1" rc=0
   [[ -f "${store}" && -r "${store}" && ! -L "${store}" ]] || return 1
-  LC_ALL=C od -An -v -tx1 "${store}" 2>/dev/null \
-    | LC_ALL=C awk "${_NAOKO_COOK_AWK_SAFARI}" || rc=$?
+  LC_ALL=C od -An -v -tx1 < "${store}" 2>/dev/null \
+    | LC_ALL=C awk -v max_b="${NAOKO_COOK_MAX_DB_BYTES}" "${_NAOKO_COOK_AWK_SAFARI}" || rc=$?
   if [[ "${rc}" -eq 2 ]]; then
     naoko_core_log_err "cookie_db_exceeds_cap"
     return 1
@@ -583,7 +583,7 @@ naoko_cook_dump_safari() {
 naoko_cook_parse_netscape() {
   local src="$1" rc=0
   [[ -f "${src}" && -r "${src}" && ! -L "${src}" ]] || return 1
-  LC_ALL=C od -An -v -tx1 "${src}" 2>/dev/null | LC_ALL=C awk '
+  LC_ALL=C od -An -v -tx1 < "${src}" 2>/dev/null | LC_ALL=C awk -v max_b="${NAOKO_COOK_MAX_DB_BYTES}" '
     function _np_line(line,   nf, F) {
       sub(/\r$/, "", line)
       if (line ~ /^[[:space:]]*$/) { return }
@@ -597,11 +597,11 @@ naoko_cook_parse_netscape() {
       if (nf < 7) { bad = 1; return }
       if (F[1] != "") { print line }
     }
-    BEGIN { for (i = 1; i <= 255; i++) m[sprintf("%02x", i)] = sprintf("%c", i) }
+    BEGIN { err = 0; bad = 0; max_hex = (max_b + 0) * 2; for (i = 1; i <= 255; i++) m[sprintf("%02x", i)] = sprintf("%c", i) }
     {
       h = tolower($0); gsub(/[[:space:]]/, "", h)
       tot += length(h)
-      if (tot > 16777216) { err = 2; exit 2 }
+      if (tot > max_hex) { err = 2; exit 2 }
       for (k = 1; k < length(h); k += 2) {
         x = substr(h, k, 2)
         if (x == "00") continue
@@ -783,11 +783,11 @@ naoko_cook_export_chrome() {
   local browser="$1" store="$2" stage="$3"
   local raw="${stage}.raw" db_ver="0"
   naoko_cook_dump_sqlite "${store}" "cookies" | LC_ALL=C awk "${_NAOKO_COOK_AWK_CH_MAP}" > "${raw}" || {
-    rm -f -- "${raw}"; return 1
+    rm -f -- "${raw:?}"; return 1
   }
   db_ver="$(naoko_cook_chrome_db_version "${store}")"
-  naoko_cook_chrome_finalize "${raw}" "${stage}" "${browser}" "${db_ver}" || { rm -f -- "${raw}"; return 1; }
-  rm -f -- "${raw}"
+  naoko_cook_chrome_finalize "${raw}" "${stage}" "${browser}" "${db_ver}" || { rm -f -- "${raw:?}"; return 1; }
+  rm -f -- "${raw:?}"
   return 0
 }
 
@@ -858,14 +858,14 @@ naoko_cook_wire() {
     while IFS= read -r line || [[ -n "${line}" ]]; do
       [[ -n "${line}" ]] && naoko_core_log_debug "${line#\[ERROR\] }"
     done < "${err_f}"
-    rm -f -- "${err_f}"
+    rm -f -- "${err_f:?}"
     naoko_core_log_err "Live browser cookie import failed for: ${browser}"
     return "${NAOKO_EXIT_RUNTIME}"
   fi
   if [[ "${quiet}" != "1" && -s "${err_f}" ]]; then
     cat "${err_f}" >&2
   fi
-  rm -f -- "${err_f}"
+  rm -f -- "${err_f:?}"
   [[ "${quiet}" == "1" ]] || naoko_core_log_info "Imported live browser cookies (read-only): ${browser}"
   printf '%s\n' "${jar_path}"
 }

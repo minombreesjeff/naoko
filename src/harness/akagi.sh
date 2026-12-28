@@ -314,6 +314,73 @@ EOF_JS
   esac
 }
 
+readonly _AKAGI_AWK_BUILD_ZIP='
+function _az_b(b) { printf "\\0%03o", b; ZPOS++ }
+function _az_16(v) { _az_b(v % 256); _az_b(((v - (v % 256)) / 256) % 256) }
+function _az_32(v,   lo) { lo = v % 65536; _az_16(lo); _az_16(((v - lo) / 65536) % 65536) }
+function _az_64(v,   lo) { lo = v % 4294967296; _az_32(lo); _az_32((v - lo) / 4294967296) }
+function _az_str(s,   i) { for (i = 1; i <= length(s); i++) _az_b(ORD[substr(s, i, 1)]) }
+function _az_deflate(dat, n,   i, lo, crc, p, rem, ml, ls, ds) {
+  crc = 4294967295
+  for (i = 1; i <= n; i++) {
+    FB[i - 1] = ORD[substr(dat, i, 1)]; lo = crc % 256
+    crc = _cx_xor32((crc - lo) / 256, CRCTAB[BX[lo * 256 + FB[i - 1]]])
+  }
+  MCRC = _cx_xor32(crc, 4294967295)
+  OBB = 0; OBC = 0; NCB = 0; _zf_obits(1, 1); _zf_obits(1, 2); p = 0
+  while (p < n) {
+    ml = 0; rem = (n - p < 258) ? (n - p) : 258
+    if (p > 0) { while (ml < rem && FB[p - 1 + ml] == FB[p + ml]) ml++ }
+    if (ml >= 3) {
+      ls = _zf_len_sym(ml); _zf_obits(FCODE[ls], FLEN[ls])
+      if (LEXT[ls] > 0) _zf_obits(ml - LBASE[ls], LEXT[ls])
+      ds = _zf_dist_sym(1); _zf_obits(DCODE[ds], 5)
+      if (DEXT[ds] > 0) _zf_obits(1 - DBASE[ds], DEXT[ds])
+      p += ml
+    } else { _zf_obits(FCODE[FB[p]], FLEN[FB[p]]); p++ }
+  }
+  _zf_obits(FCODE[256], FLEN[256])
+  if (OBC > 0) { CB[NCB++] = OBB; OBB = 0; OBC = 0 }
+}
+BEGIN {
+  _zc_init_common(); _zf_init_enc(); ZPOS = 0; nm = (ARGC - 1) / 2
+  for (m = 1; m <= nm; m++) {
+    mname[m] = ARGV[2 * m - 1]; mf = ARGV[2 * m]; dat = ""; fst = 1
+    while ((getline ln < mf) > 0) { dat = fst ? ln : (dat "\n" ln); fst = 0 }
+    close(mf); mlen[m] = length(dat); _az_deflate(dat, mlen[m])
+    mcrc[m] = MCRC; mcsz[m] = NCB; mlfh[m] = ZPOS
+    _az_32(67324752); _az_16(z64 ? 45 : 20); _az_16(0); _az_16(8); _az_16(0); _az_16(0)
+    _az_32(mcrc[m]); _az_32(mcsz[m]); _az_32(mlen[m]); _az_16(length(mname[m])); _az_16(0)
+    _az_str(mname[m]); for (i = 0; i < NCB; i++) _az_b(CB[i])
+  }
+  cd0 = ZPOS
+  for (m = 1; m <= nm; m++) {
+    _az_32(33639248); _az_16(z64 ? 45 : 20); _az_16(z64 ? 45 : 20); _az_16(0); _az_16(8); _az_16(0); _az_16(0)
+    _az_32(mcrc[m])
+    if (z64) {
+      _az_32(4294967295); _az_32(4294967295); _az_16(length(mname[m])); _az_16(28); _az_16(0)
+      _az_16(0); _az_16(0); _az_32(0); _az_32(4294967295); _az_str(mname[m])
+      _az_16(1); _az_16(24); _az_64(mlen[m]); _az_64(mcsz[m]); _az_64(mlfh[m])
+    } else {
+      _az_32(mcsz[m]); _az_32(mlen[m]); _az_16(length(mname[m])); _az_16(0); _az_16(0)
+      _az_16(0); _az_16(0); _az_32(0); _az_32(mlfh[m]); _az_str(mname[m])
+    }
+  }
+  cdsz = ZPOS - cd0
+  _az_32(101010256); _az_16(0); _az_16(0); _az_16(nm); _az_16(nm); _az_32(cdsz); _az_32(cd0); _az_16(0)
+  exit 0
+}
+'
+
+akagi_build_zip() {
+  local dest="$1" z64="${2:-0}" oct=""
+  shift 2
+  oct="$(LC_ALL=C awk -v z64="${z64}" \
+    "${_NAOKO_CRYPTO_AWK_KERNEL}${_NAOKO_COMPRESS_AWK_INFLATE_CORE}${_NAOKO_COMPRESS_AWK_FRAMES}${_AKAGI_AWK_BUILD_ZIP}" \
+    "$@")"
+  printf '%b' "${oct}" > "${dest}"
+}
+
 akagi_suite_tabular() {
   local wdir="$1" w_csv="" w_bib="" w_xl="" csv_e="" json_e=""
   cat << 'EOF_CSV' > "${wdir}/in.csv"
@@ -336,21 +403,14 @@ EOF_BIB
   w_bib="$(naoko_tab_ingest_works "${wdir}/in.bib" "Fermi" "${wdir}" || true)"
   akagi_assert_eq "BibTeX closing-brace & citation extraction" "$(printf '%s' "${w_bib}" | cut -f2,3,6)" $'2023\t41\t1'
 
-  if command -v zip >/dev/null 2>&1; then
-    mkdir -p "${wdir}/xl_inline/xl/worksheets" "${wdir}/xl_bomb/xl/worksheets"
-    printf '<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Year</t></is></c><c r="B1" t="inlineStr"><is><t>Citations</t></is></c></row><row r="2"><c r="A2"><v>2024</v></c><c r="B2"><v>19</v></c></row></sheetData></worksheet>' \
-      > "${wdir}/xl_inline/xl/worksheets/sheet1.xml"
-    (cd "${wdir}/xl_inline" && zip -q "${wdir}/inline.xlsx" xl/worksheets/sheet1.xml)
-    w_xl="$(naoko_tab_ingest_works "${wdir}/inline.xlsx" "" "${wdir}" || true)"
-    akagi_assert_eq "inlineStr-only .xlsx (no sharedStrings.xml) parsed" "$(printf '%s' "${w_xl}" | cut -f2,3)" $'2024\t19'
+  printf '<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Year</t></is></c><c r="B1" t="inlineStr"><is><t>Citations</t></is></c></row><row r="2"><c r="A2"><v>2024</v></c><c r="B2"><v>19</v></c></row></sheetData></worksheet>\n' > "${wdir}/in_sh1.xml"
+  akagi_build_zip "${wdir}/inline.xlsx" 0 "xl/worksheets/sheet1.xml" "${wdir}/in_sh1.xml"
+  w_xl="$(naoko_tab_ingest_works "${wdir}/inline.xlsx" "" "${wdir}" || true)"
+  akagi_assert_eq "inlineStr-only .xlsx (no sharedStrings.xml) parsed" "$(printf '%s' "${w_xl}" | cut -f2,3)" $'2024\t19'
 
-    LC_ALL=C awk 'BEGIN{printf "<row>"; for(i=1;i<=300000;i++) printf "A"; printf "</row>"}' > "${wdir}/xl_bomb/xl/worksheets/sheet1.xml"
-    (cd "${wdir}/xl_bomb" && zip -q -9 "${wdir}/bomb.xlsx" xl/worksheets/sheet1.xml)
-    akagi_assert_fails "zip-bomb .xlsx decompression ratio blocked (S5)" naoko_tab_ingest_works "${wdir}/bomb.xlsx" "" "${wdir}"
-  else
-    akagi_skip "inlineStr-only .xlsx parse" "zip not in PATH"
-    akagi_skip "zip-bomb .xlsx guard" "zip not in PATH"
-  fi
+  LC_ALL=C awk 'BEGIN{printf "<row>"; for(i=1;i<=300000;i++) printf "A"; printf "</row>\n"}' > "${wdir}/bomb_sh1.xml"
+  akagi_build_zip "${wdir}/bomb.xlsx" 0 "xl/worksheets/sheet1.xml" "${wdir}/bomb_sh1.xml"
+  akagi_assert_fails "zip-bomb .xlsx decompression ratio blocked (S5)" naoko_tab_ingest_works "${wdir}/bomb.xlsx" "" "${wdir}"
 
   printf '<?xml version="1.0"?><!DOCTYPE x [<!ENTITY e SYSTEM "file:///etc/passwd">]><Workbook/>' > "${wdir}/xxe.xml"
   akagi_assert_fails "XML <!ENTITY XXE payload rejected (S5)" naoko_tab_parse_xml_sheet "${wdir}/xxe.xml"
@@ -379,28 +439,20 @@ akagi_suite_tabular_guards() {
   rc=0; out="$(printf 'Year,Cit\n"2024,9999999999' | _NT_DELIM=, LC_ALL=C awk -v max_bytes=12 -v max_rows=50 -v max_cols=16 "${_NAOKO_TAB_AWK_DSV}" 2>/dev/null)" || rc=$?
   akagi_assert_eq "DSV max_bytes inside open quote preserves exit 2 in END (S5)" "${rc}:${out}" $'2:Year\tCit'
 
-  if command -v zip >/dev/null 2>&1; then
-    mkdir -p "${wdir}/xl_xxe/xl/worksheets"
-    printf '<worksheet><sheetData><row r="1"><c r="A1"><v>2024</v></c></row></sheetData>\n<!ENTITY e SYSTEM "file:///etc/passwd"></worksheet>\n' \
-      > "${wdir}/xl_xxe/xl/worksheets/sheet1.xml"
-    (cd "${wdir}/xl_xxe" && zip -q "${wdir}/xxe.xlsx" xl/worksheets/sheet1.xml)
-    rc=0; out="$(naoko_tab_parse_xlsx "${wdir}/xxe.xlsx" "${wdir}" 2>/dev/null)" || rc=$?
-    akagi_assert_eq "XLSX XXE after buffered rows aborts END with empty stdout (S5)" "${rc}:${out}" "1:"
+  printf '<worksheet><sheetData><row r="1"><c r="A1"><v>2024</v></c></row></sheetData>\n<!ENTITY e SYSTEM "file:///etc/passwd"></worksheet>\n' > "${wdir}/xxe_sh1.xml"
+  akagi_build_zip "${wdir}/xxe.xlsx" 0 "xl/worksheets/sheet1.xml" "${wdir}/xxe_sh1.xml"
+  rc=0; out="$(naoko_tab_parse_xlsx "${wdir}/xxe.xlsx" "${wdir}" 2>/dev/null)" || rc=$?
+  akagi_assert_eq "XLSX XXE after buffered rows aborts END with empty stdout (S5)" "${rc}:${out}" "1:"
 
-    akagi_assert_fails "safe_unzip_member rejects missing required zip member (L7/S5)" \
-      naoko_tab_safe_unzip_member "${wdir}/inline.xlsx" "xl/worksheets/missing.xml"
+  akagi_assert_fails "safe_unzip_member rejects missing required zip member (L7/S5)" \
+    naoko_tab_safe_unzip_member "${wdir}/inline.xlsx" "xl/worksheets/missing.xml"
 
-    printf 'PK\003\004corrupt_zip_archive_bytes' > "${wdir}/corrupt.xlsx"
-    rc=0; err="$(naoko_tab_safe_unzip_member "${wdir}/corrupt.xlsx" "xl/worksheets/sheet1.xml" 2>&1 >/dev/null)" || rc=$?
-    case "${rc}:${err}" in
-      "1:ERR"*"EZIP"*) akagi_ok "corrupt zip fails closed with EZIP instead of ratio-cap misreport (L7/S5)" ;;
-      *) akagi_fail "corrupt zip fails closed with EZIP instead of ratio-cap misreport (L7/S5)" "${rc}:${err}" ;;
-    esac
-  else
-    akagi_skip "XLSX XXE END guard" "zip not in PATH"
-    akagi_skip "safe_unzip_member missing member guard" "zip not in PATH"
-    akagi_skip "corrupt zip EZIP guard" "zip not in PATH"
-  fi
+  printf 'PK\003\004corrupt_zip_archive_bytes' > "${wdir}/corrupt.xlsx"
+  rc=0; err="$(naoko_tab_safe_unzip_member "${wdir}/corrupt.xlsx" "xl/worksheets/sheet1.xml" 2>&1 >/dev/null)" || rc=$?
+  case "${rc}:${err}" in
+    "1:ERR"*"EZIP"*) akagi_ok "corrupt zip fails closed with EZIP instead of ratio-cap misreport (L7/S5)" ;;
+    *) akagi_fail "corrupt zip fails closed with EZIP instead of ratio-cap misreport (L7/S5)" "${rc}:${err}" ;;
+  esac
 }
 
 akagi_suite_session_and_http() {
@@ -764,7 +816,7 @@ akagi_suite_discovery_outcomes() {
     *) akagi_fail "E2E HTTP 503 retrieval error format" "${rc}:${err_offline}" ;;
   esac
 
-  rc=0; rm -f "${wdir}/poison.snap"
+  rc=0; rm -f -- "${wdir:?}/poison.snap"
   out_wf="$(MOCK_LOG_DIR="${wdir}" MOCK_WORKS_FAIL=1 NAOKO_CURL_BIN="${wdir}/mock_curl.sh" \
     NAOKO_HTTP_MOCK_DNS_IP="104.18.12.34" NAOKO_HTTP_FAST_TEST=1 NO_COLOR=1 \
     bash "${NAOKO_BIN}" "Alex Mercer" --no-llm --save-snapshot "${wdir}/poison.snap" -q 2>"${wdir}/wf.err")" || rc=$?
@@ -1300,20 +1352,15 @@ akagi_suite_wave1_parsers_and_models() {
   akagi_assert_eq "JSON bracket-key path spoofing & 2e9 END-loop DoS neutralized (S1/S5/L2)" \
     "${sp_enr}|${sp_oa}|${sp_s2}" $'A101\tcum_laude|A101|S2:101'
 
-  if command -v zip >/dev/null 2>&1; then
-    mkdir -p "${wdir}/xl_sc/xl/worksheets" "${wdir}/ods_grp"
-    printf '<sst><si/><si><r><t xml:space="preserve"/></r><r><t>Year</t></r></si><si><t>Citations</t></si></sst>' > "${wdir}/xl_sc/xl/sharedStrings.xml"
-    printf '<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>1</v></c><c r="B1" t="s"><v>2</v></c><c r="C1" t="s"><v>0</v></c></row><row r="2" ht="15"/><row r="3"><c/><c r="A3"><v>2024</v></c><c r="B3"><v>29</v></c></row></sheetData></worksheet>' > "${wdir}/xl_sc/xl/worksheets/sheet1.xml"
-    (cd "${wdir}/xl_sc" && zip -q "${wdir}/selfclose.xlsx" xl/sharedStrings.xml xl/worksheets/sheet1.xml)
-    w_xl="$(naoko_tab_ingest_works "${wdir}/selfclose.xlsx" "" "${wdir}" | cut -f2,3)"
-    printf '<office:document-content><table:table><table:table-row-group><table:table-row><table:table-cell><text:p>Year</text:p></table:table-cell><table:table-cell><text:p>Citations</text:p></table:table-cell></table:table-row><table:table-row><table:table-cell><text:p>2023</text:p></table:table-cell><table:table-cell><text:p>17</text:p></table:table-cell></table:table-row></table:table-row-group></table:table></office:document-content>' > "${wdir}/ods_grp/content.xml"
-    (cd "${wdir}/ods_grp" && zip -q "${wdir}/grouped.ods" content.xml)
-    w_ods="$(naoko_tab_ingest_works "${wdir}/grouped.ods" "" "${wdir}" | cut -f2,3)"
-    akagi_assert_eq "XLSX self-closing <si/>/<t/>/<row/> & ODS <table:table-row-group> parsed (T4/S5)" \
-      "${w_xl}|${w_ods}" $'2024\t29|2023\t17'
-  else
-    akagi_skip "XLSX self-closing & ODS row-group parse" "zip not in PATH"
-  fi
+  printf '<sst><si/><si><r><t xml:space="preserve"/></r><r><t>Year</t></r></si><si><t>Citations</t></si></sst>\n' > "${wdir}/sc_ss.xml"
+  printf '<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>1</v></c><c r="B1" t="s"><v>2</v></c><c r="C1" t="s"><v>0</v></c></row><row r="2" ht="15"/><row r="3"><c/><c r="A3"><v>2024</v></c><c r="B3"><v>29</v></c></row></sheetData></worksheet>\n' > "${wdir}/sc_sh1.xml"
+  akagi_build_zip "${wdir}/selfclose.xlsx" 0 "xl/sharedStrings.xml" "${wdir}/sc_ss.xml" "xl/worksheets/sheet1.xml" "${wdir}/sc_sh1.xml"
+  w_xl="$(naoko_tab_ingest_works "${wdir}/selfclose.xlsx" "" "${wdir}" | cut -f2,3)"
+  printf '<office:document-content><table:table><table:table-row-group><table:table-row><table:table-cell><text:p>Year</text:p></table:table-cell><table:table-cell><text:p>Citations</text:p></table:table-cell></table:table-row><table:table-row><table:table-cell><text:p>2023</text:p></table:table-cell><table:table-cell><text:p>17</text:p></table:table-cell></table:table-row></table:table-row-group></table:table></office:document-content>\n' > "${wdir}/grp_ods.xml"
+  akagi_build_zip "${wdir}/grouped.ods" 0 "content.xml" "${wdir}/grp_ods.xml"
+  w_ods="$(naoko_tab_ingest_works "${wdir}/grouped.ods" "" "${wdir}" | cut -f2,3)"
+  akagi_assert_eq "XLSX self-closing <si/>/<t/>/<row/> & ODS <table:table-row-group> parsed (T4/S5)" \
+    "${w_xl}|${w_ods}" $'2024\t29|2023\t17'
 
   v_chk="$(LC_ALL=C awk "${_NAOKO_MODELS_AWK_TEXT}"'BEGIN {
     printf "%d%d%d%d%d%d:%d%d%d%d%d",
@@ -1406,16 +1453,66 @@ akagi_suite_phase2_crypto_and_compress() {
   fi
 
   for f in "${REPO_ROOT}/src/main.sh" "${REPO_ROOT}/src/frontend.sh" "${REPO_ROOT}"/src/lib/*.sh; do
-    diet_bad="${diet_bad}$(LC_ALL=C awk '
+    diet_bad="${diet_bad}$(LC_ALL=C awk -v fn="${f}" '
       /^[[:space:]]*#/ { next }
-      /(^|[^A-Za-z0-9_.-])(echo|unzip|sha256sum|shasum|openssl|mktemp|dirname|basename)([^A-Za-z0-9_.-]|$)/ {
-        printf "%s:%d ", FILENAME, NR
+      /(^|[^A-Za-z0-9_.-])(echo|unzip|sha256sum|shasum|sha256|cksum|openssl|mktemp|dirname|basename|cut|tr|sort|wc|head|tail|sed|grep)([^A-Za-z0-9_.-]|$)/ {
+        printf "%s:%d ", fn, NR
       }
-      /<<[A-Za-z_]/ { printf "%s:%d:heredoc ", FILENAME, NR }
-    ' "${f}")"
+      /<<-?[[:space:]]*["\047]?[A-Za-z_]/ { printf "%s:%d:heredoc ", fn, NR }
+    ' < "${f}")"
   done
   akagi_assert_eq "strict runtime binary diet (zero echo/unzip/shasum/openssl/mktemp/dirname/heredoc)" \
     "${diet_bad}" ""
+}
+
+akagi_suite_phase25_hardening() {
+  local wdir="$1" td="" ptmp="" z64_w="" eq_b="" frow="" hy_sha=""
+  mkdir -p "${wdir}/naoko.precious/keep"
+  akagi_assert_fails "cleanup_dir refuses cross-slash */naoko.* subdir (S3/M1)" \
+    naoko_core_cleanup_dir "${wdir}/naoko.precious/keep"
+  akagi_assert_fails "cleanup_dir refuses trailing /.. traversal (S3)" \
+    naoko_core_cleanup_dir "${wdir}/.."
+  ptmp="$(naoko_core_resolve_tmp_root)"
+  mkdir -p "${ptmp}/naoko.999999.9.9"
+  akagi_assert_fails "cleanup_dir refuses directory lacking .naoko_scratch_canary (M1)" \
+    naoko_core_cleanup_dir "${ptmp}/naoko.999999.9.9"
+  rmdir -- "${ptmp}/naoko.999999.9.9"
+
+  td="$(TMPDIR="${HOME}" naoko_core_mktemp_dir)"
+  akagi_assert_cmd "mktemp_dir rejects TMPDIR=HOME and writes canary (S3/M1)" test -f "${td}/.naoko_scratch_canary"
+  naoko_core_cleanup_dir "${td}"
+  akagi_assert_fails "cleanup_dir removes verified canary scratch dir" test -e "${td}"
+
+  akagi_assert_fails "atomic_write blocks /.ssh/ target (OC4/S3)" naoko_core_is_protected_write_path "/tmp/safe/file"
+  if printf 'evil\n' | naoko_core_atomic_write "${wdir}/.ssh/config" >/dev/null 2>&1 \
+     || printf 'evil\n' | naoko_core_atomic_write "${wdir}/.git/hooks/pre-commit" >/dev/null 2>&1; then
+    akagi_fail "atomic_write blocks /.ssh/ and /.git/ destinations (OC3/OC4)"
+  else
+    akagi_ok "atomic_write blocks /.ssh/ and /.git/ destinations (OC3/OC4)"
+  fi
+
+  (
+    cd "${wdir}"
+    printf 'abc' > "./-tx4.bin"
+    hy_sha="$(naoko_crypto_sha256_file "-tx4.bin")"
+    printf 'W1\t2024\t15\tarticle\tPRX Quantum\t1\t31\tqubits\tA.Mercer\n' > "./max_w=0.tsv"
+    frow="$(naoko_model_resolve_field "${REPO_ROOT}/src/config/fields.tsv" "auto" "max_w=0.tsv")"
+    eq_b="$(naoko_model_compute_baseline "max_w=0.tsv" "${frow}" 2026 -1 | cut -f2)"
+    [[ "${hy_sha}" == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" && "${eq_b}" == "1" ]]
+  ) && akagi_ok "leading-hyphen od & var=val awk filenames immune to argument injection (S1)" \
+    || akagi_fail "leading-hyphen od & var=val awk filename safety (S1)"
+
+  akagi_build_zip "${wdir}/z64.xlsx" 1 "xl/worksheets/sheet1.xml" "${wdir}/in_sh1.xml"
+  z64_w="$(naoko_tab_ingest_works "${wdir}/z64.xlsx" "" "${wdir}" | cut -f2,3)"
+  akagi_assert_eq "ZIP64 0x0001 extra-field .xlsx member extracted cleanly (T4/M4)" "${z64_w}" $'2024\t19'
+  akagi_assert_fails "compress_pack_file rejects NUL-containing binary input on BSD awk (M4)" \
+    naoko_compress_pack_file "bad_nul" "${wdir}/nul_hash.bin"
+}
+
+akagi_assert_safe_wdir() {
+  local d="${1:-}"
+  [[ -n "${d}" && "${d}" == "${_AKAGI_TMP}" && "${d}" != "/" && "${d}" != "${REPO_ROOT}" ]] || exit 1
+  [[ -d "${d}" && ! -L "${d}" && -O "${d}" && -f "${d}/.naoko_scratch_canary" ]] || exit 1
 }
 
 akagi_run_suite() {
@@ -1423,7 +1520,7 @@ akagi_run_suite() {
   case ",${_AKAGI_SKIP_LIST}," in
     *,"${name}",*) akagi_skip "suite ${name}" "skipped via --skip-tests"; return 0 ;;
   esac
-  if [[ -n "${arg}" ]]; then "${fn}" "${arg}"; else "${fn}"; fi
+  if [[ -n "${arg}" ]]; then akagi_assert_safe_wdir "${arg}"; "${fn}" "${arg}"; else "${fn}"; fi
 }
 
 akagi_main() {
@@ -1445,6 +1542,7 @@ akagi_main() {
   akagi_run_suite "wave1_parsers" akagi_suite_wave1_parsers_and_models "${_AKAGI_TMP}"
   akagi_run_suite "wave1_security" akagi_suite_wave1_security_and_cli "${_AKAGI_TMP}"
   akagi_run_suite "phase2_diet" akagi_suite_phase2_crypto_and_compress "${_AKAGI_TMP}"
+  akagi_run_suite "phase25_hardening" akagi_suite_phase25_hardening "${_AKAGI_TMP}"
 
   printf '1..%d\n' "${_AKAGI_TOTAL}"
   printf '# SUMMARY: total=%d pass=%d fail=%d skip=%d\n' \

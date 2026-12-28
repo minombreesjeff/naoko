@@ -402,7 +402,7 @@ naoko_crypto_sha256_file() {
     printf 'ERR\tENOENT\tmissing_or_unsafe_hash_file\n' >&2
     return 1
   }
-  out="$(LC_ALL=C od -An -v -tx1 "${fpath}" 2>/dev/null \
+  out="$(LC_ALL=C od -An -v -tx1 < "${fpath}" 2>/dev/null \
     | LC_ALL=C awk -v mode="hex" "${_NAOKO_CRYPTO_AWK_KERNEL}${_NAOKO_CRYPTO_AWK_SHA256}")" || return 1
   naoko_crypto_verify_hex64 "${out}"
 }
