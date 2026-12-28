@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lib/json.sh - Pure Bash 3.2 + POSIX awk RFC 8259 streaming JSON parser, query engine & builder
+# src/lib/json.sh - Pure Bash 3.2 + POSIX awk RFC 8259 streaming JSON parser, query engine & builder
 # Keep only function and readonly constant definitions here (zero top-level execution).
 
 [[ -n "${_NAOKO_JSON_SH_LOADED:-}" ]] && return 0
@@ -33,16 +33,16 @@ function _nj_utf8_from_cp(cp,    b1, b2, b3, b4) {
   if (cp == 92) { return "\\\\" }
   if (cp < 128) { return sprintf("%c", cp) }
   if (cp < 2048) {
-    b1 = 192 + int(cp / 64); b2 = 128 + (cp % 64)
-    return sprintf("%c%c", b1, b2)
+    b2 = cp % 64; b1 = 192 + ((cp - b2) / 64)
+    return sprintf("%c%c", b1, 128 + b2)
   }
   if (cp < 65536) {
-    b1 = 224 + int(cp / 4096); b2 = 128 + (int(cp / 64) % 64); b3 = 128 + (cp % 64)
-    return sprintf("%c%c%c", b1, b2, b3)
+    b3 = cp % 64; cp = (cp - b3) / 64; b2 = cp % 64; b1 = 224 + ((cp - b2) / 64)
+    return sprintf("%c%c%c", b1, 128 + b2, 128 + b3)
   }
-  b1 = 240 + int(cp / 262144); b2 = 128 + (int(cp / 4096) % 64)
-  b3 = 128 + (int(cp / 64) % 64); b4 = 128 + (cp % 64)
-  return sprintf("%c%c%c%c", b1, b2, b3, b4)
+  b4 = cp % 64; cp = (cp - b4) / 64; b3 = cp % 64; cp = (cp - b3) / 64
+  b2 = cp % 64; b1 = 240 + ((cp - b2) / 64)
+  return sprintf("%c%c%c%c", b1, 128 + b2, 128 + b3, 128 + b4)
 }
 
 function _nj_cur_path(    d, p) {
@@ -66,15 +66,8 @@ function _nj_after_value() {
 
 function _nj_fail(code) { err_code = code; exit code }
 
-BEGIN {
-  for (i = 1; i <= 31; i++) { _nj_ctrl[sprintf("%c", i)] = i }
-  depth = 0; expect = "VALUE"; root_done = 0; total_bytes = 0; err_code = 0
-}
-
-{
-  line = $0; len = length(line)
-  total_bytes += len + 1
-  if (total_bytes > max_bytes) { _nj_fail(2) }
+function _nj_feed_line(line,    len, pos, ch, sbuf, closed, sc, ec, cp, cp2, rest, ntok, nxt) {
+  len = length(line)
   pos = 1
   while (pos <= len) {
     ch = substr(line, pos, 1)
@@ -154,7 +147,7 @@ BEGIN {
       }
       if (!closed) { _nj_fail(4) }
       if (expect == "OBJ_KEY_OR_END" || expect == "OBJ_KEY") {
-        gsub(/\[/, "\\[", sbuf); gsub(/\]/, "\\]", sbuf)
+        gsub(/\[/, "\\\\[", sbuf); gsub(/\]/, "\\\\]", sbuf)
         st_key[depth] = sbuf; st_cnt[depth]++; expect = "COLON"
       } else {
         if (depth > 0 && st_kind[depth] == "A") { st_cnt[depth]++ }
@@ -187,7 +180,29 @@ BEGIN {
   }
 }
 
+BEGIN {
+  for (i = 1; i <= 31; i++) { _nj_ctrl[sprintf("%c", i)] = i }
+  for (i = 1; i <= 255; i++) { _nj_hmap[sprintf("%02x", i)] = sprintf("%c", i) }
+  depth = 0; expect = "VALUE"; root_done = 0; total_bytes = 0; err_code = 0; lbuf = ""
+}
+
+{
+  raw_h = tolower($0); gsub(/[[:space:]]/, "", raw_h)
+  hlen = length(raw_h)
+  if ((hlen % 2) != 0) { _nj_fail(4) }
+  total_bytes += hlen / 2
+  if (total_bytes > max_bytes) { _nj_fail(2) }
+  for (hi = 1; hi < hlen; hi += 2) {
+    hx = substr(raw_h, hi, 2)
+    if (hx == "00" || !(hx in _nj_hmap)) { _nj_fail(4) }
+    if (hx == "0a") { _nj_feed_line(lbuf); lbuf = "" }
+    else { lbuf = lbuf _nj_hmap[hx] }
+  }
+}
+
 END {
+  if (err_code != 0) { exit err_code }
+  if (lbuf != "") { _nj_feed_line(lbuf); lbuf = "" }
   if (err_code != 0) { exit err_code }
   if (!root_done || depth != 0 || expect != "END") { exit 4 }
 }
@@ -431,11 +446,11 @@ naoko_json_validate() {
   case "${max_d}" in ''|*[!0-9]*) return 1 ;; esac
   if [[ "${src}" != "-" ]]; then
     [[ -f "${src}" && -r "${src}" ]] || { printf 'ERR\tENOENT\tmissing_json_file\n' >&2; return 1; }
-    LC_ALL=C tr '\000' '\001' < "${src}" | LC_ALL=C awk -v max_bytes="${max_b}" -v max_depth="${max_d}" \
+    LC_ALL=C od -An -v -tx1 "${src}" 2>/dev/null | LC_ALL=C awk -v max_bytes="${max_b}" -v max_depth="${max_d}" \
       -v validate_only=1 "${_NAOKO_JSON_AWK_FSM}"
     return $?
   fi
-  LC_ALL=C tr '\000' '\001' | LC_ALL=C awk -v max_bytes="${max_b}" -v max_depth="${max_d}" \
+  LC_ALL=C od -An -v -tx1 2>/dev/null | LC_ALL=C awk -v max_bytes="${max_b}" -v max_depth="${max_d}" \
     -v validate_only=1 "${_NAOKO_JSON_AWK_FSM}"
 }
 
@@ -448,10 +463,10 @@ naoko_json_flatten() {
   local rc=0
   if [[ "${src}" != "-" ]]; then
     [[ -f "${src}" && -r "${src}" ]] || { printf 'ERR\tENOENT\tmissing_json_file\n' >&2; return 1; }
-    LC_ALL=C tr '\000' '\001' < "${src}" | LC_ALL=C awk -v max_bytes="${max_b}" -v max_depth="${max_d}" \
+    LC_ALL=C od -An -v -tx1 "${src}" 2>/dev/null | LC_ALL=C awk -v max_bytes="${max_b}" -v max_depth="${max_d}" \
       -v validate_only=0 "${_NAOKO_JSON_AWK_FSM}" || rc=$?
   else
-    LC_ALL=C tr '\000' '\001' | LC_ALL=C awk -v max_bytes="${max_b}" -v max_depth="${max_d}" \
+    LC_ALL=C od -An -v -tx1 2>/dev/null | LC_ALL=C awk -v max_bytes="${max_b}" -v max_depth="${max_d}" \
       -v validate_only=0 "${_NAOKO_JSON_AWK_FSM}" || rc=$?
   fi
   if [[ "${rc}" -ne 0 ]]; then
@@ -481,9 +496,7 @@ naoko_json_get() {
   local src="${2:--}"
   local flat=""
   flat="$(naoko_json_flatten "${src}")" || return $?
-  naoko_json_get_flat "${target_path}" <<EOF_FLAT
-${flat}
-EOF_FLAT
+  printf '%s\n' "${flat}" | naoko_json_get_flat "${target_path}"
 }
 
 naoko_json_table_flat() {
@@ -503,9 +516,7 @@ naoko_json_query_table() {
   local src="${3:--}"
   local flat=""
   flat="$(naoko_json_flatten "${src}")" || return $?
-  naoko_json_table_flat "${array_prefix}" "${cols_csv}" <<EOF_FLAT
-${flat}
-EOF_FLAT
+  printf '%s\n' "${flat}" | naoko_json_table_flat "${array_prefix}" "${cols_csv}"
 }
 
 naoko_json_escape_string() {
@@ -584,10 +595,8 @@ naoko_json_extract_llm_text() {
     ".output[].content[].text"|".candidates[0].content.parts[].text")
       local flat=""
       flat="$(naoko_json_flatten "${src}")" || return $?
-      _NJ_MODE="${extract_path}" LC_ALL=C awk -F '\t' \
-        "${_NAOKO_JSON_AWK_UNESCAPE}${_NAOKO_JSON_AWK_LLM_TEXT}" <<EOF_LFLAT
-${flat}
-EOF_LFLAT
+      printf '%s\n' "${flat}" | _NJ_MODE="${extract_path}" LC_ALL=C awk -F '\t' \
+        "${_NAOKO_JSON_AWK_UNESCAPE}${_NAOKO_JSON_AWK_LLM_TEXT}"
       ;;
     *)
       naoko_json_get "${extract_path}" "${src}"
@@ -611,16 +620,14 @@ naoko_json_parse_enrichment_tsv() {
   raw_rows="$(printf '%s\n' "${clean_json}" | naoko_json_query_table ".candidates" \
     "matched_author_id,full_name,orcid,primary_affiliation,country_code,field_code,national_sector_code,highest_degree,professional_doctorate,degree_honors,phd_year,board_certification,academic_rank,pi_grants_count,disambiguation_confidence" - 2>/dev/null)" || return 1
   [[ -n "${raw_rows}" ]] || return 0
-  _NJ_ALLOWED_FIELDS="${allowed_flds}" LC_ALL=C awk "${_NAOKO_JSON_AWK_AID_NORM}${_NAOKO_JSON_AWK_ENRICHMENT_NORM}" <<EOF_ROWS
-${raw_rows}
-EOF_ROWS
+  printf '%s\n' "${raw_rows}" | _NJ_ALLOWED_FIELDS="${allowed_flds}" LC_ALL=C awk "${_NAOKO_JSON_AWK_AID_NORM}${_NAOKO_JSON_AWK_ENRICHMENT_NORM}"
 }
 
 naoko_json_match_enrichment_row() {
   local aid="${1:-}" s_orc="${2:-}" idx="${3:-1}" stubs_tsv="${4:-}" enr_tsv="${5:-}"
   [[ -n "${aid}" && -n "${enr_tsv}" ]] || return 0
   case "${idx}" in ''|*[!0-9]*) return 1 ;; esac
-  _NJ_ID="${aid}" _NJ_ORC="${s_orc}" _NJ_IDX="${idx}" _NJ_STUBS="${stubs_tsv}" \
+  printf '%s\n' "${enr_tsv}" | _NJ_ID="${aid}" _NJ_ORC="${s_orc}" _NJ_IDX="${idx}" _NJ_STUBS="${stubs_tsv}" \
     LC_ALL=C awk -F '\t' "${_NAOKO_JSON_AWK_AID_NORM}"'
   function _nj_clean_orc(o,    u) {
     if (_nj_is_unk(o)) { return "" }
@@ -658,9 +665,7 @@ naoko_json_match_enrichment_row() {
     if (found) { exit 0 }
     if (orc_fb != "") { print orc_fb }
     else if (pos_fb != "") { print pos_fb }
-  }' <<EOF_ENR
-${enr_tsv}
-EOF_ENR
+  }'
 }
 
 naoko_json_build_llm_payload() {
