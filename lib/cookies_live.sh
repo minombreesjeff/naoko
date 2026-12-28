@@ -703,7 +703,8 @@ function _ca_cbc_dec(body, RK, strip_n,   nb, blk, i, rnd, ro, c, a0, a1, a2, a3
     if (P[i] != pad) { _CA_OK = 0; return "" }
   }
   plen -= pad
-  st = (strip_n > 0 && plen >= strip_n) ? strip_n : 0
+  if (strip_n > 0 && plen < strip_n) { _CA_OK = 0; return "" }
+  st = (strip_n > 0) ? strip_n : 0
   out = ""
   for (i = st; i < plen; i++) {
     if (P[i] >= 32 && P[i] != 127) { out = out sprintf("%c", P[i]) }

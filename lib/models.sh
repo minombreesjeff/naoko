@@ -40,6 +40,14 @@ function _nmod_is_peer_rev(wtype,    t) {
   return 0
 }
 
+function _nmod_venue_matches(vn, fl) {
+  if (vn == "" || fl == "") { return 0 }
+  if (fl ~ /^(nature|science|cell|chem|quantum|small|brain|blood|gut|diabetes|hepatology|radiology|leukemia|ecology|evolution|geology|optica|automatica|bernoulli|biometrika|geotechnique|immunity|circulation|gastroenterology|neuron|joule|biomaterials|macromolecules|bioinformatics|structure|anesthesiology|lancet)$/) {
+    return (vn == fl) ? 1 : 0
+  }
+  return (index(" " vn " ", " " fl " ") > 0) ? 1 : 0
+}
+
 function _nmod_superdomain(asjc,    id) {
   id = asjc + 0
   if (id == 15 || id == 16 || id == 17 || id == 18 || id == 19 || id == 21 || id == 22 || id == 25 || id == 26 || id == 31) { return "STEM_PHYS_COMP" }
@@ -161,7 +169,7 @@ FNR <= max_w && NF >= 6 {
   }
   is_fl = 0
   for (i = 1; i <= nf; i++) {
-    if (fl_norm[i] != "" && index(vn, fl_norm[i]) > 0) { is_fl = 1; break }
+    if (_nmod_venue_matches(vn, fl_norm[i])) { is_fl = 1; break }
   }
   if (is_fl) { q_fld++ }
   age = _nm_max(0.25, (cyr + 0.85) - yr)
@@ -220,7 +228,7 @@ FNR <= max_w && NF >= 5 {
   if (!_nmod_is_peer_rev($4) && c <= 0) { next }
   n_ex++; ex_c[n_ex] = c
   vn = _nmod_norm_txt($5); is_fl = 0
-  for (i = 1; i <= nf; i++) { if (fl_norm[i] != "" && index(vn, fl_norm[i]) > 0) { is_fl = 1; break } }
+  for (i = 1; i <= nf; i++) { if (_nmod_venue_matches(vn, fl_norm[i])) { is_fl = 1; break } }
   ex_fl[n_ex] = is_fl
   ex_fnow[n_ex] = _nm_aging_mult(_nm_max(0.25, (cyr + 0.85) - yr), ag_mu, ag_sig)
   ex_ffut[n_ex] = _nm_aging_mult(_nm_max(0.25, (cyr + hor + 0.85) - yr), ag_mu, ag_sig)
@@ -237,7 +245,7 @@ END {
     cnt = 0
     for (i = 1; i <= n_ex; i++) {
       cnt++
-      if (ex_fnow[i] >= 0.14 && ex_c[i] > 0) {
+      if (ex_fnow[i] >= 0.14) {
         m_pr = exp(mu_eb + (ex_fl[i] ? 0.24 : 0.0) + 0.5 * sig_p * sig_p)
         c10_d = _nm_rng_gamma(alpha_g + ex_c[i], 1.0 / ((alpha_g / _nm_max(0.5, m_pr)) + ex_fnow[i]))
       } else {

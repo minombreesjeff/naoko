@@ -104,6 +104,18 @@ function _nt_check_xxe(chunk,    u) {
     _nt_fail(5)
   }
 }
+function _nt_extract_t_runs(blk,    txt, ttag) {
+  txt = ""
+  while (match(blk, /<t(([[:space:]][^>]*)?|\/)>/)) {
+    ttag = substr(blk, RSTART, RLENGTH)
+    blk = substr(blk, RSTART + RLENGTH)
+    if (substr(ttag, length(ttag) - 1, 2) == "/>") { continue }
+    if (!match(blk, /<\/t[[:space:]]*>/)) { break }
+    txt = txt substr(blk, 1, RSTART - 1)
+    blk = substr(blk, RSTART + RLENGTH)
+  }
+  return _nt_xml_unesc(txt)
+}
 BEGIN { err_code = 0 }
 '
 
@@ -123,36 +135,33 @@ END {
   if (err_code != 0) { exit err_code }
   _nt_check_xxe(s); _nt_check_xxe(sh)
   n_si = 0; rem = s; s = ""
-  while (match(rem, /<si[^>]*>/)) {
+  while (match(rem, /<si(([[:space:]][^>]*)?|\/)>/)) {
+    stag = substr(rem, RSTART, RLENGTH)
     rem = substr(rem, RSTART + RLENGTH)
-    if (!match(rem, /<\/si>/)) { break }
+    if (substr(stag, length(stag) - 1, 2) == "/>") { shared[n_si++] = ""; continue }
+    if (!match(rem, /<\/si[[:space:]]*>/)) { break }
     blk = substr(rem, 1, RSTART - 1)
     rem = substr(rem, RSTART + RLENGTH)
-    txt = ""
-    while (match(blk, /<t[^>]*>/)) {
-      blk = substr(blk, RSTART + RLENGTH)
-      if (!match(blk, /<\/t>/)) { break }
-      txt = txt substr(blk, 1, RSTART - 1)
-      blk = substr(blk, RSTART + RLENGTH)
-    }
-    shared[n_si] = _nt_xml_unesc(txt)
+    shared[n_si] = _nt_extract_t_runs(blk)
     n_si++
   }
   rows = 0; rem = sh; sh = ""
-  while (match(rem, /<row[^>]*>/)) {
+  while (match(rem, /<row(([[:space:]][^>]*)?|\/)>/)) {
+    rtag = substr(rem, RSTART, RLENGTH)
     rem = substr(rem, RSTART + RLENGTH)
-    if (!match(rem, /<\/row>/)) { break }
+    if (substr(rtag, length(rtag) - 1, 2) == "/>") { continue }
+    if (!match(rem, /<\/row[[:space:]]*>/)) { break }
     rblk = substr(rem, 1, RSTART - 1)
     rem = substr(rem, RSTART + RLENGTH)
     rows++
     if (rows > max_rows) { _nt_fail(2) }
     delete rcells; max_c = 0; cur_c = 0
-    while (match(rblk, /<c([[:space:]][^>]*)?>/)) {
+    while (match(rblk, /<c(([[:space:]][^>]*)?|\/)>/)) {
       ctag = substr(rblk, RSTART, RLENGTH)
       rblk = substr(rblk, RSTART + RLENGTH)
       if (substr(ctag, length(ctag) - 1, 2) == "/>") {
         cbody = ""
-      } else if (match(rblk, /<\/c>/)) {
+      } else if (match(rblk, /<\/c[[:space:]]*>/)) {
         cbody = substr(rblk, 1, RSTART - 1)
         rblk = substr(rblk, RSTART + RLENGTH)
       } else { break }
@@ -167,16 +176,15 @@ END {
       if (match(ctag, /t="[a-zA-Z]+"/)) { ctype = substr(ctag, RSTART + 3, RLENGTH - 4) }
       val = ""
       if (ctype == "inlineStr") {
-        if (match(cbody, /<t[^>]*>[^<]*<\/t>/)) {
-          vt = substr(cbody, RSTART, RLENGTH)
-          sub(/^<t[^>]*>/, "", vt); sub(/<\/t>$/, "", vt)
-          val = _nt_xml_unesc(vt)
+        val = _nt_extract_t_runs(cbody)
+      } else if (match(cbody, /<v(([[:space:]][^>]*)?|\/)>/)) {
+        vtag = substr(cbody, RSTART, RLENGTH)
+        vrem = substr(cbody, RSTART + RLENGTH)
+        if (substr(vtag, length(vtag) - 1, 2) != "/>" && match(vrem, /<\/v[[:space:]]*>/)) {
+          vt = substr(vrem, 1, RSTART - 1)
+          if (ctype == "s") { val = (vt ~ /^[0-9]+$/ && ((vt + 0) in shared)) ? shared[vt + 0] : "" }
+          else { val = _nt_xml_unesc(vt) }
         }
-      } else if (match(cbody, /<v[^>]*>[^<]*<\/v>/)) {
-        vt = substr(cbody, RSTART, RLENGTH)
-        sub(/^<v[^>]*>/, "", vt); sub(/<\/v>$/, "", vt)
-        if (ctype == "s" && ((vt + 0) in shared)) { val = shared[vt + 0] }
-        else { val = _nt_xml_unesc(vt) }
       }
       rcells[cur_c] = val
     }
@@ -200,10 +208,10 @@ END {
   _nt_check_xxe(buf)
   rows = 0; rem = buf; buf = ""
   is_ods = (index(rem, "table:table-row") > 0) ? 1 : 0
-  row_open_re   = is_ods ? "<table:table-row[^>]*>"  : "<(ss:)?Row[^>]*>"
-  row_close_re  = is_ods ? "</table:table-row>"      : "</(ss:)?Row>"
-  cell_open_re  = is_ods ? "<table:table-cell[^>]*>" : "<(ss:)?Cell[^>]*>"
-  cell_close_re = is_ods ? "</table:table-cell>"     : "</(ss:)?Cell>"
+  row_open_re   = is_ods ? "<table:table-row(([[:space:]][^>]*)?|/)>"  : "<(ss:)?Row(([[:space:]][^>]*)?|/)>"
+  row_close_re  = is_ods ? "</table:table-row[[:space:]]*>"            : "</(ss:)?Row[[:space:]]*>"
+  cell_open_re  = is_ods ? "<table:table-cell(([[:space:]][^>]*)?|/)>" : "<(ss:)?Cell(([[:space:]][^>]*)?|/)>"
+  cell_close_re = is_ods ? "</table:table-cell[[:space:]]*>"           : "</(ss:)?Cell[[:space:]]*>"
   while (match(rem, row_open_re)) {
     rtag = substr(rem, RSTART, RLENGTH)
     rem = substr(rem, RSTART + RLENGTH)

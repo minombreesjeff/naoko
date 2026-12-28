@@ -136,12 +136,17 @@ function _nh_strip_tags(s) {
   gsub(/<script[^>]*>[^<]*<\/script>/, " ", s)
   gsub(/<style[^>]*>[^<]*<\/style>/, " ", s)
   gsub(/<[^>]+>/, " ", s)
-  gsub(/&quot;/, "\"", s); gsub(/&amp;/, "\\&", s)
+  gsub(/&quot;/, "\"", s)
   gsub(/&lt;/, "<", s); gsub(/&gt;/, ">", s); gsub(/&#39;|&apos;/, SQ, s)
   gsub(/&nbsp;/, " ", s)
+  gsub(/&amp;/, "\\&", s)
   gsub(/[\t\r\n ]+/, " ", s)
   gsub(/^ +| +$/, "", s)
   return s
+}
+function _nh_match_surname(au, snm,    t) {
+  t = tolower(au); gsub(/[^a-z0-9]+/, " ", t)
+  return (snm != "" && index(" " t " ", " " snm " ") > 0) ? 1 : 0
 }
 BEGIN { SQ = sprintf("%c", 39) }
 {
@@ -154,15 +159,30 @@ END {
     rem = buf
     while (cnt < 10 && match(rem, /<div class="gsc_1usr[^"]*"[^>]*>/)) {
       rem = substr(rem, RSTART + RLENGTH)
-      chunk = substr(rem, 1, 2500)
+      if (match(rem, /<div[^>]*class="gsc_1usr/)) {
+        chunk = substr(rem, 1, (RSTART - 1 < 2500 ? RSTART - 1 : 2500))
+      } else {
+        chunk = substr(rem, 1, 2500)
+      }
       uid = ""
       if (match(chunk, /user=[A-Za-z0-9_-]+/)) {
         uid = substr(chunk, RSTART + 5, RLENGTH - 5)
       }
+      if (length(uid) < 6 || length(uid) > 32) { continue }
+      anm = ""; c_aff = chunk
+      if (match(chunk, /<a[^>]*href="[^"]*user=[A-Za-z0-9_-]+[^"]*"[^>]*>[^<]*<\/a>/)) {
+        anm = _nh_strip_tags(substr(chunk, RSTART, RLENGTH))
+        c_aff = substr(chunk, 1, RSTART - 1) " " substr(chunk, RSTART + RLENGTH)
+      }
       txt = _nh_strip_tags(chunk)
-      if (txt != "") { cnt++; printf "gscholar_%d\t%s\t%s\n", cnt, uid, substr(txt, 1, 400) }
+      aff = _nh_strip_tags(c_aff)
+      if (aff == "") { aff = txt }
+      if (txt != "") { cnt++; printf "gscholar_%d\t%s\t%s\t%s\n", cnt, uid, substr(aff, 1, 400), substr(anm, 1, 160) }
     }
   } else if (mode == "html:gscholar_works") {
+    raw_sn = tolower(ENVIRON["_NH_SURNAME"]); gsub(/[^a-z0-9]+/, " ", raw_sn)
+    n_sw = split(raw_sn, sw_a, /[[:space:]]+/)
+    snm = (n_sw > 0) ? sw_a[n_sw] : ""
     rem = buf
     while (cnt < 200 && match(rem, /<tr[^>]*class="gsc_a_tr"[^>]*>/)) {
       rem = substr(rem, RSTART + RLENGTH)
@@ -190,7 +210,14 @@ END {
         if (match(ys, /[12][0-9][0-9][0-9]/)) { yr = substr(ys, RSTART, 4) + 0 }
       }
       if (yr >= 1900 && (ttl != "" || ven != "")) {
-        cnt++; printf "gs_w_%d_%d\t%d\t%d\tarticle\t%s\t1\t0\t%s\t%s\n", yr, cnt, yr, cit, ven, ttl, coa
+        n_au = split(coa, au_a, "|"); lead = 0
+        if (snm != "" && n_au >= 1) {
+          if (_nh_match_surname(au_a[1], snm)) { lead = 1 }
+          else if (n_au > 1 && au_a[n_au] !~ /^\.+$/ && _nh_match_surname(au_a[n_au], snm)) { lead = 1 }
+        } else if (snm == "" && n_au == 1 && au_a[1] != "") {
+          lead = 1
+        }
+        cnt++; printf "gs_w_%d_%d\t%d\t%d\tarticle\t%s\t%d\t0\t%s\t%s\n", yr, cnt, yr, cit, ven, lead, ttl, coa
       }
     }
   } else {
@@ -304,8 +331,8 @@ naoko_http_resolve_and_pin_ip() {
       return 1
     fi
     case "${ip}" in
-      \[*\]) [[ -n "${first_v6}" ]] || first_v6="${ip}" ;;
-      *:*)   [[ -n "${first_v6}" ]] || first_v6="[${ip}]" ;;
+      \[*\]) ip="${ip#\[}"; ip="${ip%\]}"; [[ -n "${first_v6}" ]] || first_v6="${ip}" ;;
+      *:*)   [[ -n "${first_v6}" ]] || first_v6="${ip}" ;;
       *)     [[ -n "${first_v4}" ]] || first_v4="${ip}" ;;
     esac
   done <<EOF_IPS
@@ -374,9 +401,37 @@ naoko_http_default_ua_flat() {
   }' </dev/null
 }
 
+_NAOKO_HTTP_ENG_SRC=""
+_NAOKO_HTTP_ENG_FLAT=""
+_NAOKO_HTTP_ENG_TBL=""
+_NAOKO_HTTP_ENG_HOSTS=""
+naoko_http_get_engines_flat() {
+  local src="${1:-}"
+  if [[ -n "${src}" && "${src}" != "-" && "${_NAOKO_HTTP_ENG_SRC}" == "${src}" && -n "${_NAOKO_HTTP_ENG_FLAT}" ]]; then
+    printf '%s\n' "${_NAOKO_HTTP_ENG_FLAT}"
+    return 0
+  fi
+  naoko_json_flatten "${src}"
+}
+
+naoko_http_prime_runtime() {
+  local src="${1:-}"
+  [[ -n "${src}" && -f "${src}" ]] || return 1
+  _NAOKO_HTTP_ENG_FLAT="$(naoko_json_flatten "${src}")" || return 1
+  _NAOKO_HTTP_ENG_SRC="${src}"
+  _NAOKO_HTTP_ENG_HOSTS="$(naoko_http_load_allowed_hosts_flat "${_NAOKO_HTTP_ENG_FLAT}")" || return 1
+  _NAOKO_HTTP_ENG_TBL="$(naoko_json_table_flat ".engines" \
+    "id,kind,enabled_by_default,priority,method,host,url_template,accept_header,content_type,auth_mode,auth_env,auth_header,auth_prefix,model_env,default_model,prompt_template_id,connect_timeout_s,max_time_s,max_bytes,max_retries,max_pages,per_page,response_extract_path,allow_custom_ua,allow_custom_cookies" <<EOF_P
+${_NAOKO_HTTP_ENG_FLAT}
+EOF_P
+)" || return 1
+  naoko_http_curl_supports_flag "--proto" || true
+  return 0
+}
+
 naoko_http_default_ua() {
   local flat=""
-  flat="$(naoko_json_flatten "${1:-}" 2>/dev/null)" || true
+  flat="$(naoko_http_get_engines_flat "${1:-}" 2>/dev/null)" || true
   naoko_http_default_ua_flat "${flat}"
 }
 
@@ -391,7 +446,7 @@ EOF_AH
 
 naoko_http_load_allowed_hosts() {
   local flat=""
-  flat="$(naoko_json_flatten "${1:-}")" || return 1
+  flat="$(naoko_http_get_engines_flat "${1:-}")" || return 1
   naoko_http_load_allowed_hosts_flat "${flat}"
 }
 
@@ -412,8 +467,17 @@ EOF_TBL
 }
 
 naoko_http_load_engine_row() {
-  local flat=""
-  flat="$(naoko_json_flatten "${1:-}")" || return 1
+  local src="${1:-}" eng_id="${2:-}" flat=""
+  if [[ -n "${src}" && "${src}" == "${_NAOKO_HTTP_ENG_SRC}" && -n "${_NAOKO_HTTP_ENG_TBL}" ]]; then
+    _NH_ID="${eng_id}" LC_ALL=C awk -F '\t' '
+      BEGIN { t = ENVIRON["_NH_ID"]; found = 0 }
+      $1 == t { print $0; found = 1; exit 0 }
+      END { if (!found) exit 1 }' <<EOF_CTBL
+${_NAOKO_HTTP_ENG_TBL}
+EOF_CTBL
+    return $?
+  fi
+  flat="$(naoko_http_get_engines_flat "${src}")" || return 1
   naoko_http_load_engine_row_flat "${flat}" "${2:-}"
 }
 
@@ -544,11 +608,15 @@ naoko_http_execute_engine() {
 
   naoko_http_require_deps || return 1
   local flat_eng="" erow="" allowed_nl="" def_ua=""
-  flat_eng="$(naoko_json_flatten "${engines_json}")" || return 1
-  erow="$(naoko_http_load_engine_row_flat "${flat_eng}" "${engine_id}")" || {
+  flat_eng="$(naoko_http_get_engines_flat "${engines_json}")" || return 1
+  erow="$(naoko_http_load_engine_row "${engines_json}" "${engine_id}")" || {
     printf 'ERR\tENOENT\tunknown_engine_id:%s\n' "${engine_id}" >&2; return 1
   }
-  allowed_nl="$(naoko_http_load_allowed_hosts_flat "${flat_eng}")" || return 1
+  if [[ "${engines_json}" == "${_NAOKO_HTTP_ENG_SRC}" && -n "${_NAOKO_HTTP_ENG_HOSTS}" ]]; then
+    allowed_nl="${_NAOKO_HTTP_ENG_HOSTS}"
+  else
+    allowed_nl="$(naoko_http_load_allowed_hosts_flat "${flat_eng}")" || return 1
+  fi
   def_ua="$(naoko_http_default_ua_flat "${flat_eng}")" || return 1
 
   local method="" host="" utmpl="" acc="" ctype="" amode="" aenv="" ahdr="" apfx=""
@@ -580,6 +648,7 @@ naoko_http_execute_engine() {
 naoko_http_parse_html_snippets() {
   local mode="${1:-html:ddg_results}"
   local html_file="${2:-}"
+  local author_surname="${3:-}"
   [[ -f "${html_file}" && -r "${html_file}" ]] || { printf 'ERR\tENOENT\tmissing_html_file\n' >&2; return 1; }
-  LC_ALL=C tr -d '\000' < "${html_file}" | _NH_MODE="${mode}" LC_ALL=C awk "${_NAOKO_HTTP_AWK_HTML}"
+  LC_ALL=C tr -d '\000' < "${html_file}" | _NH_MODE="${mode}" _NH_SURNAME="${author_surname}" LC_ALL=C awk "${_NAOKO_HTTP_AWK_HTML}"
 }

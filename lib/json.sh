@@ -154,6 +154,7 @@ BEGIN {
       }
       if (!closed) { _nj_fail(4) }
       if (expect == "OBJ_KEY_OR_END" || expect == "OBJ_KEY") {
+        gsub(/\[/, "\\[", sbuf); gsub(/\]/, "\\]", sbuf)
         st_key[depth] = sbuf; st_cnt[depth]++; expect = "COLON"
       } else {
         if (depth > 0 && st_kind[depth] == "A") { st_cnt[depth]++ }
@@ -248,7 +249,7 @@ function _nj_unesc_tsv(s,    out, p, n, c, n2) {
 BEGIN {
   pref = ENVIRON["_NJ_PREF"]; plen = length(pref)
   ncols = split(ENVIRON["_NJ_COLS"], cols, ",")
-  max_idx = -1
+  n_rows = 0
 }
 NF >= 3 {
   path = $1; vtype = $2
@@ -257,17 +258,21 @@ NF >= 3 {
   rest = substr(path, plen + 2); rb = index(rest, "]")
   if (rb <= 1) { next }
   idx_str = substr(rest, 1, rb - 1)
-  if (idx_str !~ /^[0-9]+$/) { next }
+  if (idx_str !~ /^[0-9]+$/ || length(idx_str) > 5) { next }
   idx = idx_str + 0
-  if (idx > max_idx) { max_idx = idx }
+  if (!(idx in present)) {
+    present[idx] = 1; n_rows++; j = n_rows
+    while (j > 1 && ord[j - 1] > idx) { ord[j] = ord[j - 1]; j-- }
+    ord[j] = idx
+  }
   subpath = substr(rest, rb + 1)
   if (subpath ~ /^\./) { subpath = substr(subpath, 2) }
   val = (vtype == "null") ? "" : _nj_unesc_tsv(val)
-  cell[idx SUBSEP subpath] = val; present[idx] = 1
+  cell[idx SUBSEP subpath] = val
 }
 END {
-  for (r = 0; r <= max_idx; r++) {
-    if (!(r in present)) { continue }
+  for (i = 1; i <= n_rows; i++) {
+    r = ord[i]
     row = ""
     for (c = 1; c <= ncols; c++) {
       k = cols[c]
@@ -296,7 +301,7 @@ NF >= 3 {
     rest = substr(p, oplen + 1); rb = index(rest, "]")
     if (rb <= 1) { next }
     ois = substr(rest, 1, rb - 1)
-    if (ois !~ /^[0-9]+$/) { next }
+    if (ois !~ /^[0-9]+$/ || length(ois) > 4) { next }
     oi = ois + 0; if (oi >= 256) { next }
     if (oi > max_o) { max_o = oi }
     osub = substr(rest, rb + 2)
@@ -305,7 +310,7 @@ NF >= 3 {
     crest = substr(osub, 9); crb = index(crest, "]")
     if (crb <= 1) { next }
     cis = substr(crest, 1, crb - 1)
-    if (cis !~ /^[0-9]+$/) { next }
+    if (cis !~ /^[0-9]+$/ || length(cis) > 4) { next }
     ci = cis + 0; if (ci >= 256) { next }
     if (ci > C_MAX[oi] + 0 || !((oi) in C_MAX)) { C_MAX[oi] = ci }
     csub = substr(crest, crb + 2)
@@ -316,7 +321,7 @@ NF >= 3 {
     rest = substr(p, gplen + 1); rb = index(rest, "]")
     if (rb <= 1) { next }
     pis = substr(rest, 1, rb - 1)
-    if (pis !~ /^[0-9]+$/) { next }
+    if (pis !~ /^[0-9]+$/ || length(pis) > 4) { next }
     pi = pis + 0; if (pi >= 256) { next }
     if (pi > max_p) { max_p = pi }
     psub = substr(rest, rb + 2)
@@ -594,13 +599,17 @@ naoko_json_parse_enrichment_tsv() {
   local raw_llm_text="${1:-}"
   local allowed_flds="${2:-}"
   local clean_json="" inj_flag="" raw_rows=""
-  clean_json="$(naoko_json_extract_embedded_object "${raw_llm_text}")" || return 1
+  clean_json="$(naoko_json_extract_embedded_object "${raw_llm_text}" 2>/dev/null)" || return 1
   inj_flag="$(printf '%s\n' "${clean_json}" | naoko_json_get ".prompt_injection_suspected" - 2>/dev/null || printf 'false')"
   if [[ "${inj_flag}" == "true" ]]; then
-    printf 'WARN\tEPROMPTINJ\tsuspected_prompt_injection_flagged_by_extractor\n' >&2
+    if [[ -n "${_NAOKO_CORE_SH_LOADED:-}" ]]; then
+      naoko_core_log_warn "Suspected prompt injection flagged in untrusted external data (OC2)."
+    else
+      printf '[WARN] Suspected prompt injection flagged in untrusted external data (OC2).\n' >&2
+    fi
   fi
   raw_rows="$(printf '%s\n' "${clean_json}" | naoko_json_query_table ".candidates" \
-    "matched_author_id,full_name,orcid,primary_affiliation,country_code,field_code,national_sector_code,highest_degree,professional_doctorate,degree_honors,phd_year,board_certification,academic_rank,pi_grants_count,disambiguation_confidence" -)" || return 1
+    "matched_author_id,full_name,orcid,primary_affiliation,country_code,field_code,national_sector_code,highest_degree,professional_doctorate,degree_honors,phd_year,board_certification,academic_rank,pi_grants_count,disambiguation_confidence" - 2>/dev/null)" || return 1
   [[ -n "${raw_rows}" ]] || return 0
   _NJ_ALLOWED_FIELDS="${allowed_flds}" LC_ALL=C awk "${_NAOKO_JSON_AWK_AID_NORM}${_NAOKO_JSON_AWK_ENRICHMENT_NORM}" <<EOF_ROWS
 ${raw_rows}

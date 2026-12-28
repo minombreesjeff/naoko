@@ -36,19 +36,27 @@ function _nc_clean_id(u) {
   sub("^https?://orcid\\.org/", "", u)
   return u
 }
-BEGIN { FS = "\t"; max_i = -1 }
+function _nc_reg_idx(k,    j) {
+  if (!(k in seen_i)) {
+    seen_i[k] = 1; n_rows++; j = n_rows
+    while (j > 1 && ord[j - 1] > k) { ord[j] = ord[j - 1]; j-- }
+    ord[j] = k
+  }
+}
+BEGIN { FS = "\t"; n_rows = 0 }
 NF >= 3 {
   p = $1; v = ($2 == "null") ? "" : substr($0, length($1) + length($2) + 3)
   v = _nc_unesc(v)
   idx = -1; subp = ""
   if (substr(p, 1, 9) == ".results[") {
     rest = substr(p, 10); rb = index(rest, "]")
-    if (rb > 1) { idx = substr(rest, 1, rb - 1) + 0; subp = substr(rest, rb + 2) }
+    idx_s = (rb > 1) ? substr(rest, 1, rb - 1) : ""
+    if (idx_s ~ /^[0-9]+$/ && length(idx_s) <= 5) { idx = idx_s + 0; subp = substr(rest, rb + 2) }
   } else if (substr(p, 1, 1) == ".") {
     idx = 0; subp = substr(p, 2)
   }
   if (idx < 0) { next }
-  if (subp == "id" && v != "") { A_ID[idx] = _nc_clean_id(v); if (idx > max_i) max_i = idx }
+  if (subp == "id" && v != "") { A_ID[idx] = _nc_clean_id(v); _nc_reg_idx(idx) }
   else if (subp == "display_name") { A_NM[idx] = v }
   else if (subp == "orcid") { A_OR[idx] = _nc_clean_id(v) }
   else if (subp == "last_known_institutions[0].display_name" || (subp == "affiliations[0].institution.display_name" && A_AF[idx] == "")) { A_AF[idx] = v }
@@ -62,7 +70,8 @@ NF >= 3 {
   else if (subp == "topics[0].display_name") { A_TP[idx] = v }
 }
 END {
-  for (i = 0; i <= max_i; i++) {
+  for (r = 1; r <= n_rows; r++) {
+    i = ord[r]
     if (A_ID[i] == "") { continue }
     printf "%s\t%s\t%s\t%s\t%s\t%d\t%d\t%d\t%d\t%s\n",
       A_ID[i], (A_NM[i] != "" ? A_NM[i] : "unknown"),
@@ -75,9 +84,16 @@ END {
 
 # OpenAlex /works flattened TSV -> canonical 9-col WORKS_TSV for lib/models.sh
 readonly _NAOKO_CORE_AWK_OA_WORKS='
+function _nc_reg_idx(k,    j) {
+  if (!(k in seen_i)) {
+    seen_i[k] = 1; n_rows++; j = n_rows
+    while (j > 1 && ord[j - 1] > k) { ord[j] = ord[j - 1]; j-- }
+    ord[j] = k
+  }
+}
 BEGIN {
   FS = "\t"; tid = toupper(ENVIRON["_NC_AID"]); sub("^HTTPS?://OPENALEX\\.ORG/", "", tid)
-  emeta = (ENVIRON["_NC_EMIT_META"] == "1") ? 1 : 0; max_i = -1; meta_cnt = 0
+  emeta = (ENVIRON["_NC_EMIT_META"] == "1") ? 1 : 0; n_rows = 0; meta_cnt = 0
 }
 NF >= 3 {
   p = $1; v = ($2 == "null") ? "" : substr($0, length($1) + length($2) + 3)
@@ -89,7 +105,7 @@ NF >= 3 {
   idx_s = substr(rest, 1, rb - 1)
   if (idx_s !~ /^[0-9]+$/ || length(idx_s) > 4) { next }
   idx = idx_s + 0; subp = substr(rest, rb + 2)
-  if (idx > max_i) { max_i = idx }
+  _nc_reg_idx(idx)
   if (subp == "id") { sub("^https?://openalex\\.org/", "", v); W_ID[idx] = v }
   else if (subp == "publication_year") { W_YR[idx] = v + 0 }
   else if (subp == "cited_by_count") { W_CT[idx] = v + 0 }
@@ -102,8 +118,9 @@ NF >= 3 {
   else if (subp == "primary_topic.subfield.display_name") { W_TP2[idx] = v }
   else if (substr(subp, 1, 12) == "authorships[") {
     arest = substr(subp, 13); arb = index(arest, "]")
-    if (arb > 1) {
-      ak = substr(arest, 1, arb - 1) + 0; asub = substr(arest, arb + 2)
+    ak_s = (arb > 1) ? substr(arest, 1, arb - 1) : ""
+    if (ak_s ~ /^[0-9]+$/ && length(ak_s) <= 4) {
+      ak = ak_s + 0; asub = substr(arest, arb + 2)
       if (ak > W_AMAX[idx]) { W_AMAX[idx] = ak }
       if (asub == "author.id") {
         sub("^https?://openalex\\.org/", "", v); AU_ID[idx SUBSEP ak] = toupper(v)
@@ -117,14 +134,16 @@ NF >= 3 {
 }
 END {
   if (emeta) {
-    raw_cnt = (max_i >= 0) ? (max_i + 1) : 0
-    min_c = (max_i >= 0) ? (W_CT[0] + 0) : 0
-    for (i = 1; i <= max_i; i++) {
+    raw_cnt = n_rows
+    min_c = (n_rows > 0) ? (W_CT[ord[1]] + 0) : 0
+    for (r = 2; r <= n_rows; r++) {
+      i = ord[r]
       if ((W_CT[i] + 0) < min_c) { min_c = W_CT[i] + 0 }
     }
     printf "#META\t%d\t%d\t%d\n", raw_cnt, meta_cnt, min_c
   }
-  for (i = 0; i <= max_i; i++) {
+  for (r = 1; r <= n_rows; r++) {
+    i = ord[r]
     if (W_ID[i] == "" || W_YR[i] < 1900) { continue }
     lead = 0; coa = ""; n_coa = 0
     for (k = 0; k <= W_AMAX[i] + 0; k++) {
@@ -146,15 +165,24 @@ END {
 
 # Semantic Scholar fallback normalizers (author search -> 10-col stubs; papers -> 9-col WORKS_TSV).
 readonly _NAOKO_CORE_AWK_S2_AUTHORS='
-BEGIN { FS = "\t"; max_i = -1 }
+function _nc_reg_idx(k,    j) {
+  if (!(k in seen_i)) {
+    seen_i[k] = 1; n_rows++; j = n_rows
+    while (j > 1 && ord[j - 1] > k) { ord[j] = ord[j - 1]; j-- }
+    ord[j] = k
+  }
+}
+BEGIN { FS = "\t"; n_rows = 0 }
 NF >= 3 {
   p = $1; v = ($2 == "null") ? "" : substr($0, length($1) + length($2) + 3)
   v = _nc_unesc(v)
   if (substr(p, 1, 6) != ".data[") { next }
   rest = substr(p, 7); rb = index(rest, "]")
   if (rb <= 1) { next }
-  idx = substr(rest, 1, rb - 1) + 0; subp = substr(rest, rb + 2)
-  if (idx > max_i) { max_i = idx }
+  idx_s = substr(rest, 1, rb - 1)
+  if (idx_s !~ /^[0-9]+$/ || length(idx_s) > 5) { next }
+  idx = idx_s + 0; subp = substr(rest, rb + 2)
+  _nc_reg_idx(idx)
   if (subp == "authorId") { A_ID[idx] = "S2:" v }
   else if (subp == "name") { A_NM[idx] = v }
   else if (subp == "externalIds.ORCID") { A_OR[idx] = v }
@@ -164,7 +192,8 @@ NF >= 3 {
   else if (subp == "hIndex") { A_HI[idx] = v + 0 }
 }
 END {
-  for (i = 0; i <= max_i; i++) {
+  for (r = 1; r <= n_rows; r++) {
+    i = ord[r]
     if (A_ID[i] == "") { continue }
     printf "%s\t%s\t%s\t%s\tunknown\t%d\t%d\t%d\t0\tgeneral\n",
       A_ID[i], (A_NM[i] != "" ? A_NM[i] : "unknown"),
@@ -175,11 +204,18 @@ END {
 '
 
 readonly _NAOKO_CORE_AWK_S2_PAPERS='
+function _nc_reg_idx(k,    j) {
+  if (!(k in seen_i)) {
+    seen_i[k] = 1; n_rows++; j = n_rows
+    while (j > 1 && ord[j - 1] > k) { ord[j] = ord[j - 1]; j-- }
+    ord[j] = k
+  }
+}
 BEGIN {
   FS = "\t"; tid = ENVIRON["_NC_AID"]; sub(/^S2:/, "", tid)
   emeta = (ENVIRON["_NC_EMIT_META"] == "1") ? 1 : 0
   pg = (ENVIRON["_NC_PG"] ~ /^[0-9]+$/) ? (ENVIRON["_NC_PG"] + 0) : 1
-  max_i = -1
+  n_rows = 0
 }
 NF >= 3 {
   p = $1; v = ($2 == "null") ? "" : substr($0, length($1) + length($2) + 3)
@@ -190,7 +226,7 @@ NF >= 3 {
   idx_s = substr(rest, 1, rb - 1)
   if (idx_s !~ /^[0-9]+$/ || length(idx_s) > 4) { next }
   idx = idx_s + 0; subp = substr(rest, rb + 2)
-  if (idx > max_i) { max_i = idx }
+  _nc_reg_idx(idx)
   if (subp == "paperId") { W_ID[idx] = v }
   else if (subp == "year") { W_YR[idx] = v + 0 }
   else if (subp == "citationCount") { W_CT[idx] = v + 0 }
@@ -199,8 +235,9 @@ NF >= 3 {
   else if (subp == "publicationTypes[0]") { W_TY[idx] = tolower(v) }
   else if (substr(subp, 1, 8) == "authors[") {
     arest = substr(subp, 9); arb = index(arest, "]")
-    if (arb > 1) {
-      ak = substr(arest, 1, arb - 1) + 0; asub = substr(arest, arb + 2)
+    ak_s = (arb > 1) ? substr(arest, 1, arb - 1) : ""
+    if (ak_s ~ /^[0-9]+$/ && length(ak_s) <= 4) {
+      ak = ak_s + 0; asub = substr(arest, arb + 2)
       if (ak > W_AMAX[idx]) { W_AMAX[idx] = ak }
       if (asub == "authorId") { AU_ID[idx SUBSEP ak] = v }
       else if (asub == "name") { AU_NM[idx SUBSEP ak] = v }
@@ -208,8 +245,9 @@ NF >= 3 {
   }
 }
 END {
-  if (emeta) { printf "#META\t%d\n", (max_i >= 0 ? max_i + 1 : 0) }
-  for (i = 0; i <= max_i; i++) {
+  if (emeta) { printf "#META\t%d\n", n_rows }
+  for (r = 1; r <= n_rows; r++) {
+    i = ord[r]
     if (W_YR[i] < 1900) { continue }
     amax = W_AMAX[i] + 0; lead = 0; coa = ""
     for (k = 0; k <= amax; k++) {
@@ -426,6 +464,7 @@ naoko_core_redact_msg() {
     gsub(/sk-[A-Za-z0-9._-]+/, "sk-[REDACTED]", s)
     gsub(/tvly-[A-Za-z0-9._-]+/, "tvly-[REDACTED]", s)
     gsub(/pplx-[A-Za-z0-9._-]+/, "pplx-[REDACTED]", s)
+    gsub(/AIza[A-Za-z0-9_-]+/, "AIza[REDACTED]", s)
     gsub("[Aa][Pp][Ii][_-]?[Kk][Ee][Yy][[:space:]]*[=:][[:space:]]*" val_re, "api_key=[REDACTED]", s)
     gsub("[Xx]-[Ss][Uu][Bb][Ss][Cc][Rr][Ii][Pp][Tt][Ii][Oo][Nn]-[Tt][Oo][Kk][Ee][Nn][[:space:]]*[=:][[:space:]]*" val_re, "x-subscription-token=[REDACTED]", s)
     gsub(/[Cc][Oo][Oo][Kk][Ii][Ee][[:space:]]*[=:][[:space:]]*("([^"\\]|\\.)*"|[^\r\n"]+)/, "cookie=[REDACTED]", s)
@@ -722,28 +761,42 @@ naoko_core_s2_papers_to_tsv() {
     | _NC_AID="${target_author_id}" _NC_EMIT_META="${emit_meta}" _NC_PG="${page_idx}" LC_ALL=C awk "${_NAOKO_CORE_AWK_UNESC}${_NAOKO_CORE_AWK_S2_PAPERS}"
 }
 
+_NAOKO_CORE_PROMPTS_SRC=""
+_NAOKO_CORE_PROMPTS_FLAT=""
+naoko_core_prime_prompts() {
+  local prompts_json="${1:-}"
+  [[ -n "${prompts_json}" && -f "${prompts_json}" ]] || return 1
+  if [[ "${_NAOKO_CORE_PROMPTS_SRC}" != "${prompts_json}" || -z "${_NAOKO_CORE_PROMPTS_FLAT}" ]]; then
+    _NAOKO_CORE_PROMPTS_FLAT="$(naoko_json_flatten "${prompts_json}")" || return 1
+    _NAOKO_CORE_PROMPTS_SRC="${prompts_json}"
+  fi
+  return 0
+}
+
 naoko_core_interpolate_prompt() {
   local prompts_json="${1:-}" tmpl_id="${2:-}" out_dir="${3:-}" subj_name="${4:-}"
   local max_cands="${5:-5}" orc_hint="${6:-}" aff_hint="${7:-}" fld_hint="${8:-}"
   local allowed_flds="${9:-default_general}" raw_stubs="${10:-}" raw_snips="${11:-}" src_aid="${12:-}"
   [[ -f "${prompts_json}" && -d "${out_dir}" ]] || return 1
 
-  local flat_f="${out_dir}/.prompts_flat.tsv" idx="" temp="" max_toks="" sys_i="" usr_t="" san_stubs="" san_snips=""
-  naoko_json_flatten "${prompts_json}" > "${flat_f}" || { rm -f -- "${flat_f}"; return 1; }
+  local flat_p="" idx="" temp="" max_toks="" sys_i="" usr_t="" san_stubs="" san_snips=""
+  naoko_core_prime_prompts "${prompts_json}" || return 1
+  flat_p="${_NAOKO_CORE_PROMPTS_FLAT}"
   idx="$(_NC_TID="${tmpl_id}" LC_ALL=C awk -F '\t' '
     $1 ~ /^\.templates\[[0-9]+\]\.id$/ && $3 == ENVIRON["_NC_TID"] {
       s = $1; sub(/^\.templates\[/, "", s); sub(/\].*$/, "", s); print s; exit 0
-    }' "${flat_f}")"
+    }' <<EOF_PF
+${flat_p}
+EOF_PF
+)"
   if [[ -z "${idx}" ]]; then
-    rm -f -- "${flat_f}"
     printf 'ERR\tENOENT\tunknown_prompt_template:%s\n' "${tmpl_id}" >&2
     return 1
   fi
-  temp="$(naoko_json_get_flat ".templates[${idx}].temperature" < "${flat_f}")" || temp="0.0"
-  max_toks="$(naoko_json_get_flat ".templates[${idx}].max_output_tokens" < "${flat_f}")" || max_toks="1536"
-  sys_i="$(naoko_json_get_flat ".templates[${idx}].system_instruction" < "${flat_f}")" || { rm -f -- "${flat_f}"; return 1; }
-  usr_t="$(naoko_json_get_flat ".templates[${idx}].user_template" < "${flat_f}")" || { rm -f -- "${flat_f}"; return 1; }
-  rm -f -- "${flat_f}"
+  temp="$(printf '%s\n' "${flat_p}" | naoko_json_get_flat ".templates[${idx}].temperature")" || temp="0.0"
+  max_toks="$(printf '%s\n' "${flat_p}" | naoko_json_get_flat ".templates[${idx}].max_output_tokens")" || max_toks="1536"
+  sys_i="$(printf '%s\n' "${flat_p}" | naoko_json_get_flat ".templates[${idx}].system_instruction")" || return 1
+  usr_t="$(printf '%s\n' "${flat_p}" | naoko_json_get_flat ".templates[${idx}].user_template")" || return 1
   san_stubs="$(naoko_json_sanitize_untrusted "${raw_stubs}" 12000)" || return 1
   san_snips="$(naoko_json_sanitize_untrusted "${raw_snips}" 10000)" || return 1
 
