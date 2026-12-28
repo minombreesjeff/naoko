@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lib/math.sh - Pure Bash 3.2 + POSIX awk numerical & statistical kernel for naoko
+# src/lib/math.sh - Pure Bash 3.2 + POSIX awk numerical & statistical kernel for naoko
 # Keep only function and readonly constant definitions here (zero top-level execution).
 
 [[ -n "${_NAOKO_MATH_SH_LOADED:-}" ]] && return 0
@@ -112,20 +112,22 @@ function _nm_sinatra_h(n_papers, mu_lnc10, sig_p, max_iters,    lo, hi, mid, ite
   return 0.5 * (lo + hi)
 }
 
-function _nm_rng_init(s1, s2) {
-  _NM_S1 = int(s1) % 2147483562
+function _nm_rng_init(s1, s2,    a1, a2) {
+  a1 = (s1 < 0) ? -s1 : s1; a1 = a1 - (a1 % 1)
+  _NM_S1 = ((s1 < 0) ? -(a1 % 2147483562) : (a1 % 2147483562))
   if (_NM_S1 <= 0) { _NM_S1 = _NM_S1 + 2147483562 }
-  _NM_S2 = int(s2) % 2147483398
+  a2 = (s2 < 0) ? -s2 : s2; a2 = a2 - (a2 % 1)
+  _NM_S2 = ((s2 < 0) ? -(a2 % 2147483398) : (a2 % 2147483398))
   if (_NM_S2 <= 0) { _NM_S2 = _NM_S2 + 2147483398 }
   _NM_HAS_SPARE = 0
   _NM_SPARE = 0.0
 }
 
 function _nm_rng_u01(    k1, k2, z) {
-  k1 = int(_NM_S1 / 53668)
+  k1 = (_NM_S1 - (_NM_S1 % 53668)) / 53668
   _NM_S1 = 40014 * (_NM_S1 - k1 * 53668) - k1 * 12211
   if (_NM_S1 < 0) { _NM_S1 = _NM_S1 + 2147483563 }
-  k2 = int(_NM_S2 / 52774)
+  k2 = (_NM_S2 - (_NM_S2 % 52774)) / 52774
   _NM_S2 = 40692 * (_NM_S2 - k2 * 52774) - k2 * 3791
   if (_NM_S2 < 0) { _NM_S2 = _NM_S2 + 2147483399 }
   z = _NM_S1 - _NM_S2
@@ -191,10 +193,11 @@ function _nm_rng_poisson(lam,    lim, k, p, z_val) {
       p = p * _nm_rng_u01()
       if (p <= lim) { return k - 1 }
     }
-    return int(lam + 0.5)
+    z_val = lam + 0.5
+    return z_val - (z_val % 1)
   }
-  z_val = int(lam + sqrt(lam) * _nm_rng_norm() + 0.5)
-  return (z_val < 0) ? 0 : z_val
+  z_val = lam + sqrt(lam) * _nm_rng_norm() + 0.5
+  return (z_val < 1.0) ? 0 : (z_val - (z_val % 1))
 }
 
 function _nm_shellsort(arr, n,    gi, gap, i, j, tmp, G) {
@@ -220,7 +223,7 @@ function _nm_quantile(arr, n, p,    pos, idx, frac) {
   if (n <= 0) { return 0.0 }
   if (n == 1) { return arr[1] }
   pos = 1.0 + (n - 1.0) * _nm_clamp(p, 0.0, 1.0)
-  idx = int(pos)
+  idx = pos - (pos % 1)
   frac = pos - idx
   if (idx >= n) { return arr[n] }
   return arr[idx] + frac * (arr[idx + 1] - arr[idx])
@@ -260,8 +263,8 @@ naoko_math_seed_pair_from_hex() {
   local salt="${2:-0}"
   [[ -n "${hex}" ]] || { printf 'ERR\tEDOM\tempty_hex_seed\n' >&2; return 1; }
   naoko_math_is_uint "${salt}" || { printf 'ERR\tEDOM\tinvalid_salt\n' >&2; return 1; }
-  LC_ALL=C awk -v h="${hex}" -v s="${salt}" 'BEGIN {
-    h = tolower(h)
+  _NM_HEX="${hex}" LC_ALL=C awk -v s="${salt}" 'BEGIN {
+    h = tolower(ENVIRON["_NM_HEX"])
     gsub(/[^0-9a-f]/, "", h)
     while (length(h) < 16) { h = h "9e3779b97f4a7c15" }
     s1 = 0; s2 = 0
@@ -303,7 +306,7 @@ naoko_math_calc() {
       if (av < 0.0) { exit 2 }
       printf "%.10f\n", sqrt(av)
     } else if (op == "pow") {
-      if ((av < 0.0 && bv != int(bv)) || (av == 0.0 && bv <= 0.0)) { exit 2 }
+      if ((av < 0.0 && (bv % 1) != 0) || (av == 0.0 && bv <= 0.0)) { exit 2 }
       printf "%.10f\n", av ^ bv
     } else if (op == "min") {
       printf "%.10f\n", (av < bv) ? av : bv
@@ -464,17 +467,18 @@ naoko_math_shannon_entropy() {
   LC_ALL=C awk -v max_rows="${NAOKO_MATH_MAX_STREAM_ROWS}" '
   NF > 0 {
     for (i = 1; i <= NF; i++) {
-      if ($i !~ /^[0-9]+([.][0-9]+)?$/) { exit 2 }
+      if ($i !~ /^[0-9]+([.][0-9]+)?$/) { err_code = 2; exit 2 }
       v = $i + 0.0
       if (v > 0.0) {
         k++
-        if (k > max_rows) { exit 3 }
+        if (k > max_rows) { err_code = 3; exit 3 }
         counts[k] = v
         total += v
       }
     }
   }
   END {
+    if (err_code != 0) { exit err_code }
     if (k <= 1 || total <= 0.0) {
       printf "0.000000\t0.000000\t%d\n", k + 0
       exit 0
@@ -493,9 +497,9 @@ naoko_math_stream_stats() {
   LC_ALL=C awk -v max_rows="${NAOKO_MATH_MAX_STREAM_ROWS}" "${_NAOKO_MATH_AWK_KERNEL}"'
   /^[[:space:]]*$/ { next }
   {
-    if ($1 !~ /^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9][0-9]?[0-9]?)?$/) { exit 2 }
+    if ($1 !~ /^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9][0-9]?[0-9]?)?$/) { err_code = 2; exit 2 }
     n++
-    if (n > max_rows) { exit 3 }
+    if (n > max_rows) { err_code = 3; exit 3 }
     x = $1 + 0.0
     arr[n] = x
     delta = x - mean
@@ -503,6 +507,7 @@ naoko_math_stream_stats() {
     m2 += delta * (x - mean)
   }
   END {
+    if (err_code != 0) { exit err_code }
     if (n <= 0) { exit 4 }
     sd = (n > 1) ? sqrt(m2 / n) : 0.0
     _nm_shellsort(arr, n)
