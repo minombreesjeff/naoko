@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lib/session.sh - Hardened User-Agent & Netscape cookie session manager for naoko
+# src/lib/session.sh - Hardened User-Agent & Netscape cookie session manager for naoko
 # Enforces asuka OC4 (blocks live browser/credential stores), S1 (anti-CRLF/config injection),
 # S3 (canonical no-symlink path checks), S4 (per-host cookie pinning & 0600 vault), and S5 (caps).
 # Keep only function and readonly constant definitions here (zero top-level execution).
@@ -156,8 +156,8 @@ naoko_session_validate_path() {
     return 1
   fi
   local dir_part="" base_part="" phys_dir="" canon="" fsize=""
-  dir_part="$(dirname -- "${fpath}")"
-  base_part="$(basename -- "${fpath}")"
+  dir_part="$(naoko_core_dirname "${fpath}")"
+  base_part="$(naoko_core_basename "${fpath}")"
   phys_dir="$(cd -P -- "${dir_part}" 2>/dev/null && pwd -P)" || {
     printf 'ERR\tES3\tcannot_resolve_physical_dir\n' >&2
     return 1
@@ -171,7 +171,9 @@ naoko_session_validate_path() {
     printf 'ERR\tES4\tsession_vault_file_must_be_chmod_0600\n' >&2
     return 1
   fi
-  fsize="$(LC_ALL=C wc -c < "${canon}" | tr -d '[:space:]')"
+  fsize="$(LC_ALL=C od -An -v -tx1 "${canon}" 2>/dev/null | LC_ALL=C awk -v cap="${max_b}" '
+    { gsub(/[[:space:]]/, ""); n += length($0); if (n > (cap + 0) * 2) exit 0 }
+    END { printf "%.0f\n", (n - (n % 2)) / 2 }')"
   if [[ "${fsize}" -gt "${max_b}" ]]; then
     printf 'ERR\tES5\tsession_file_exceeds_%d_bytes\n' "${max_b}" >&2
     return 1
@@ -220,6 +222,27 @@ naoko_session_curl_quote() {
   }' </dev/null
 }
 
+naoko_session_read_clean() {
+  local fpath="${1:-}" first_line_only="${2:-0}"
+  LC_ALL=C od -An -v -tx1 "${fpath}" 2>/dev/null | LC_ALL=C awk -v one="${first_line_only}" '
+    BEGIN { for (i = 1; i <= 255; i++) m[sprintf("%02x", i)] = sprintf("%c", i) }
+    {
+      h = tolower($0); gsub(/[[:space:]]/, "", h)
+      for (k = 1; k < length(h); k += 2) {
+        x = substr(h, k, 2)
+        if (x == "00") continue
+        if (one == 1) {
+          if (x == "0a") exit 0
+          if (x != "0d" && (x in m)) out = out m[x]
+        } else if (x in m) {
+          out = out m[x]
+          if (length(out) >= 4096) { printf "%s", out; out = "" }
+        }
+      }
+    }
+    END { if (out != "") printf "%s", out }'
+}
+
 naoko_session_extract_host_cookies() {
   local cookie_file="${1:-}"
   local target_host="${2:-}"
@@ -235,7 +258,7 @@ naoko_session_extract_host_cookies() {
   if [[ "${now_epoch}" -eq 0 ]]; then
     now_epoch="$(LC_ALL=C date +%s 2>/dev/null || printf '1797206400')"
   fi
-  LC_ALL=C tr -d '\000' < "${canon}" | _NS_HOST="${target_host}" _NS_PATH="/" LC_ALL=C awk \
+  naoko_session_read_clean "${canon}" 0 | _NS_HOST="${target_host}" _NS_PATH="/" LC_ALL=C awk \
     -v now_epoch="${now_epoch}" \
     -v strict_sec="${strict_sec}" \
     -v max_cookies="${NAOKO_SESSION_MAX_COOKIES_PER_HOST}" \
@@ -255,7 +278,7 @@ naoko_session_resolve_vault_item() {
   case "${target_host}" in ''|*[!A-Za-z0-9.-]*) return 1 ;; esac
   case "${ext}" in ua|cookies) ;; *) return 1 ;; esac
   local host_lc="" cand=""
-  host_lc="$(printf '%s' "${target_host}" | LC_ALL=C tr 'A-Z' 'a-z')"
+  host_lc="$(naoko_core_tolower "${target_host}")"
   for cand in "${vault_dir}/${host_lc}.${ext}" "${vault_dir}/default.${ext}"; do
     if [[ -f "${cand}" ]]; then
       naoko_session_validate_path "${cand}" "${max_b}" "1"
@@ -282,14 +305,14 @@ naoko_session_build_curl_config() {
       eff_ua="$(naoko_session_sanitize_ua "${argv_ua}")" || return 1
     elif [[ -n "${vault_dir}" && -d "${vault_dir}" ]]; then
       if vault_ua_file="$(naoko_session_resolve_vault_item "${vault_dir}" "${target_host}" "ua" 4096 2>/dev/null)"; then
-        raw_vua="$(LC_ALL=C head -n 1 "${vault_ua_file}" | LC_ALL=C tr -d '\000\r\n')"
+        raw_vua="$(naoko_session_read_clean "${vault_ua_file}" 1)"
         eff_ua="$(naoko_session_sanitize_ua "${raw_vua}")" || return 1
       fi
     fi
   fi
 
   if [[ "${allow_cookies}" == "true" ]]; then
-    host_lc="$(printf '%s' "${target_host}" | LC_ALL=C tr 'A-Z' 'a-z')"
+    host_lc="$(naoko_core_tolower "${target_host}")"
     if [[ -n "${argv_cookie_file}" ]]; then
       c_hdr="$(naoko_session_extract_host_cookies "${argv_cookie_file}" "${target_host}" "${now_epoch}" 0 1)" || return 1
     elif [[ -n "${vault_dir}" && -d "${vault_dir}" ]]; then
@@ -308,27 +331,26 @@ naoko_session_build_curl_config() {
 }
 
 naoko_session_print_export_guide() {
-  cat << 'EOF_GUIDE'
-naoko session import guide (asuka OC4/S4 compliant - zero live profile scraping):
-  Method A (CLI flags):
-    1. Export target-domain cookies in Netscape format (7 TAB-separated columns)
-       to a dedicated file outside your browser profile (e.g., ~/naoko_cookies.txt)
-       and restrict permissions: chmod 600 ~/naoko_cookies.txt
-    2. Invoke naoko with:
-       --user-agent 'Mozilla/5.0 ...' --cookie-file ~/naoko_cookies.txt
-
-  Method B (Staged 0600 per-host session vault):
-    1. Create vault dir: mkdir -p -m 700 ~/.config/naoko/sessions
-    2. Save host files:  ~/.config/naoko/sessions/scholar.google.com.cookies
-                         ~/.config/naoko/sessions/scholar.google.com.ua
-    3. Lock permissions: chmod 600 ~/.config/naoko/sessions/*
-
-  Method C (Opt-in live browser import, read-only, via --from-browser):
-    naoko --from-browser firefox
-    (ids: safari chrome chromium brave edge vivaldi opera firefox librewolf waterfox lynx)
-    Cookie rows are copied read-only into a 0600 scratch jar, host-pinned per
-    request, and deleted at exit. Nothing is ever written back to the browser
-    profile; Chrome-family values are decrypted locally via the browser's own
-    OS key entry (the secret is never printed, logged, or written anywhere).
-EOF_GUIDE
+  printf '%s\n' \
+    "naoko session import guide (asuka OC4/S4 compliant - zero live profile scraping):" \
+    "  Method A (CLI flags):" \
+    "    1. Export target-domain cookies in Netscape format (7 TAB-separated columns)" \
+    "       to a dedicated file outside your browser profile (e.g., ~/naoko_cookies.txt)" \
+    "       and restrict permissions: chmod 600 ~/naoko_cookies.txt" \
+    "    2. Invoke naoko with:" \
+    "       --user-agent 'Mozilla/5.0 ...' --cookie-file ~/naoko_cookies.txt" \
+    "" \
+    "  Method B (Staged 0600 per-host session vault):" \
+    "    1. Create vault dir: mkdir -p -m 700 ~/.config/naoko/sessions" \
+    "    2. Save host files:  ~/.config/naoko/sessions/scholar.google.com.cookies" \
+    "                         ~/.config/naoko/sessions/scholar.google.com.ua" \
+    "    3. Lock permissions: chmod 600 ~/.config/naoko/sessions/*" \
+    "" \
+    "  Method C (Opt-in live browser import, read-only, via --from-browser):" \
+    "    naoko --from-browser firefox" \
+    "    (ids: safari chrome chromium brave edge vivaldi opera firefox librewolf waterfox lynx)" \
+    "    Cookie rows are copied read-only into a 0600 scratch jar, host-pinned per" \
+    "    request, and deleted at exit. Nothing is ever written back to the browser" \
+    "    profile; Chrome-family values are decrypted locally via the browser's own" \
+    "    OS key entry (the secret is never printed, logged, or written anywhere)."
 }
