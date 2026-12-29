@@ -6,15 +6,31 @@
 [[ -n "${_NAOKO_FRONTEND_SH_LOADED:-}" ]] && return 0
 readonly _NAOKO_FRONTEND_SH_LOADED=1
 
-_NAOKO_RUNTIME_TMPDIR=""
 _NAOKO_RUNTIME_CLEANED=0
+_NK_LIVE_COOKIE_JAR=""
+_NAOKO_ALLOWED_FIELDS_CSV=""
+_NK_CAND_COUNT=0
+_NK_CAND_META=()
+_NK_CAND_WORKS=()
+_NK_CAND_HT=()
+_NK_FETCHED_WORKS=""
+_NK_FETCHED_HT="0:0"
+
 naoko_cleanup_trap() {
   [[ "${_NAOKO_RUNTIME_CLEANED}" -eq 0 ]] || return 0
   _NAOKO_RUNTIME_CLEANED=1
-  if [[ -n "${_NAOKO_RUNTIME_TMPDIR:-}" ]]; then
-    naoko_core_cleanup_dir "${_NAOKO_RUNTIME_TMPDIR}" || true
-    _NAOKO_RUNTIME_TMPDIR=""
-  fi
+  _NK_LIVE_COOKIE_JAR=""
+}
+
+naoko_reset_batch_ram() {
+  _NK_CAND_COUNT=0; _NK_CAND_META=(); _NK_CAND_WORKS=(); _NK_CAND_HT=()
+}
+
+naoko_push_candidate_ram() {
+  _NK_CAND_COUNT=$((_NK_CAND_COUNT + 1))
+  _NK_CAND_META[${_NK_CAND_COUNT}]="$1"
+  _NK_CAND_WORKS[${_NK_CAND_COUNT}]="$2"
+  _NK_CAND_HT[${_NK_CAND_COUNT}]="${3:-0:0}"
 }
 
 naoko_usage() {
@@ -68,9 +84,15 @@ naoko_usage() {
 }
 
 naoko_allowed_fields_csv() {
-  LC_ALL=C awk -F '\t' '!/^[[:space:]]*(#|$)/ && NF == 17 {
+  if [[ -n "${_NAOKO_ALLOWED_FIELDS_CSV}" ]]; then
+    printf '%s\n' "${_NAOKO_ALLOWED_FIELDS_CSV}"; return 0
+  fi
+  _NAOKO_ALLOWED_FIELDS_CSV="$({
+    if [[ -n "${_NAOKO_CFG_FIELDS:-}" ]]; then printf '%s\n' "${_NAOKO_CFG_FIELDS}"; else cat < "${NAOKO_CONFIG_FIELDS}"; fi
+  } | LC_ALL=C awk -F '\t' '!/^[[:space:]]*(#|$)/ && NF == 17 {
     out = (out == "") ? $1 : (out "," $1)
-  } END { printf "%s\n", out }' < "${NAOKO_CONFIG_FIELDS}"
+  } END { printf "%s\n", out }')"
+  printf '%s\n' "${_NAOKO_ALLOWED_FIELDS_CSV}"
 }
 
 naoko_validate_field_code() {
@@ -83,9 +105,11 @@ naoko_validate_field_code() {
     printf 'auto\n'
     return 0
   fi
-  if _NK_FLD="${lc}" LC_ALL=C awk -F '\t' '
+  if {
+    if [[ -n "${_NAOKO_CFG_FIELDS:-}" ]]; then printf '%s\n' "${_NAOKO_CFG_FIELDS}"; else cat < "${NAOKO_CONFIG_FIELDS}"; fi
+  } | _NK_FLD="${lc}" LC_ALL=C awk -F '\t' '
     !/^[[:space:]]*(#|$)/ && NF == 17 && $1 == ENVIRON["_NK_FLD"] { ok = 1; exit 0 }
-    END { exit (ok ? 0 : 1) }' < "${NAOKO_CONFIG_FIELDS}"; then
+    END { exit (ok ? 0 : 1) }'; then
     printf '%s\n' "${lc}"
     return 0
   fi
@@ -94,13 +118,14 @@ naoko_validate_field_code() {
 }
 
 naoko_validate_llm_engine() {
-  local raw="${1:-}" lc="" tbl=""
+  local raw="${1:-}" lc="" flat="" tbl="" src="${NAOKO_CONFIG_ENGINES:-@ram}"
   case "${raw}" in
     ''|*[!A-Za-z0-9_]*) naoko_core_log_err "Invalid --engine: ${raw}"; return 1 ;;
   esac
   lc="$(naoko_core_tolower "${raw}")"
-  tbl="$(naoko_json_query_table ".engines" "id,kind" "${NAOKO_CONFIG_ENGINES}" 2>/dev/null)" || {
-    naoko_core_log_err "Failed to load engine registry: ${NAOKO_CONFIG_ENGINES}"
+  flat="$(naoko_http_get_engines_flat "${src}" 2>/dev/null)" \
+    && tbl="$(printf '%s\n' "${flat}" | naoko_json_table_flat ".engines" "id,kind" 2>/dev/null)" || {
+    naoko_core_log_err "Failed to load engine registry: ${src}"
     return 1
   }
   if printf '%s\n' "${tbl}" | _NK_ENG="${lc}" LC_ALL=C awk -F '\t' '
@@ -140,28 +165,28 @@ naoko_filter_stubs() {
 }
 
 naoko_discover_by_id() {
-  local resp="$1" orcid_q="$2" oa_q="$3" u_ua="$4" u_ck="$5" v_dir="$6"
-  local raw_stubs="" rc=0 ok_cnt=0 err_cnt=0
+  local orcid_q="$1" oa_q="$2" u_ua="$3" u_ck="$4" v_dir="$5" live_jar="${6:-}"
+  local resp_body="" raw_stubs="" rc=0 ok_cnt=0 err_cnt=0 src="${NAOKO_CONFIG_ENGINES:-@ram}"
   if [[ -n "${oa_q}" ]]; then
-    rc=0; naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "openalex_author_by_id" "${resp}" "" "${oa_q}" "" "" 1 "" "${u_ua}" "${u_ck}" "${v_dir}" 2>/dev/null || rc=$?
+    rc=0; resp_body="$(naoko_http_execute_engine "${src}" "openalex_author_by_id" "-" "" "${oa_q}" "" "" 1 "" "${u_ua}" "${u_ck}" "${v_dir}" "cited_by_count:desc" "${live_jar}" 2>/dev/null)" || rc=$?
     if [[ "${rc}" -eq 0 ]]; then
-      if raw_stubs="$(naoko_core_openalex_authors_to_stubs "${resp}")"; then ok_cnt=1; else err_cnt=1; fi
+      if raw_stubs="$(printf '%s\n' "${resp_body}" | naoko_core_openalex_authors_to_stubs -)"; then ok_cnt=1; else err_cnt=1; fi
     elif [[ "${rc}" -eq "${NAOKO_HTTP_NOT_FOUND}" ]]; then
       ok_cnt=1
     else
       err_cnt=1
     fi
   elif [[ -n "${orcid_q}" ]]; then
-    rc=0; naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "openalex_author_by_id" "${resp}" "" "orcid:${orcid_q}" "" "" 1 "" "${u_ua}" "${u_ck}" "${v_dir}" 2>/dev/null || rc=$?
+    rc=0; resp_body="$(naoko_http_execute_engine "${src}" "openalex_author_by_id" "-" "" "orcid:${orcid_q}" "" "" 1 "" "${u_ua}" "${u_ck}" "${v_dir}" "cited_by_count:desc" "${live_jar}" 2>/dev/null)" || rc=$?
     if [[ "${rc}" -eq 0 ]]; then
-      if raw_stubs="$(naoko_core_openalex_authors_to_stubs "${resp}")"; then ok_cnt=1; else err_cnt=1; fi
+      if raw_stubs="$(printf '%s\n' "${resp_body}" | naoko_core_openalex_authors_to_stubs -)"; then ok_cnt=1; else err_cnt=1; fi
     elif [[ "${rc}" -ne "${NAOKO_HTTP_NOT_FOUND}" ]]; then
       err_cnt=1
     fi
     if [[ -z "${raw_stubs}" ]]; then
-      rc=0; naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "openalex_authors" "${resp}" "${orcid_q}" "" "" "" 1 "" "${u_ua}" "${u_ck}" "${v_dir}" 2>/dev/null || rc=$?
+      rc=0; resp_body="$(naoko_http_execute_engine "${src}" "openalex_authors" "-" "${orcid_q}" "" "" "" 1 "" "${u_ua}" "${u_ck}" "${v_dir}" "cited_by_count:desc" "${live_jar}" 2>/dev/null)" || rc=$?
       if [[ "${rc}" -eq 0 ]]; then
-        if raw_stubs="$(naoko_core_openalex_authors_to_stubs "${resp}")"; then ok_cnt=1; err_cnt=0; else err_cnt=1; fi
+        if raw_stubs="$(printf '%s\n' "${resp_body}" | naoko_core_openalex_authors_to_stubs -)"; then ok_cnt=1; err_cnt=0; else err_cnt=1; fi
       else
         err_cnt=1
       fi
@@ -176,16 +201,16 @@ naoko_discover_by_id() {
 }
 
 naoko_discover_paged_api() {
-  local eng_id="$1" resp="$2" name_q="$3" aff_q="$4" cc_q="$5" max_k="$6" u_ua="$7" u_ck="$8" v_dir="$9"
-  local caps="" max_p=2 per_p=25 page=1 page_stubs="" acc="" raw_n=0 saw_raw=0 ok_p=0
+  local eng_id="$1" name_q="$2" aff_q="$3" cc_q="$4" max_k="$5" u_ua="$6" u_ck="$7" v_dir="$8" live_jar="${9:-}"
+  local caps="" max_p=2 per_p=25 page=1 resp_body="" page_stubs="" acc="" raw_n=0 saw_raw=0 ok_p=0 src="${NAOKO_CONFIG_ENGINES:-@ram}"
   caps="$(naoko_engine_page_caps "${eng_id}")"
   max_p="${caps%%$'\t'*}"; per_p="${caps#*$'\t'}"
   while [[ "${page}" -le "${max_p}" ]]; do
-    naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "${eng_id}" "${resp}" "${name_q}" "" "" "" "${page}" "" "${u_ua}" "${u_ck}" "${v_dir}" 2>/dev/null || break
+    resp_body="$(naoko_http_execute_engine "${src}" "${eng_id}" "-" "${name_q}" "" "" "" "${page}" "" "${u_ua}" "${u_ck}" "${v_dir}" "cited_by_count:desc" "${live_jar}" 2>/dev/null)" || break
     if [[ "${eng_id}" == "openalex_authors" ]]; then
-      page_stubs="$(naoko_core_openalex_authors_to_stubs "${resp}")" || return 1
+      page_stubs="$(printf '%s\n' "${resp_body}" | naoko_core_openalex_authors_to_stubs -)" || return 1
     else
-      page_stubs="$(naoko_core_s2_authors_to_stubs "${resp}")" || return 1
+      page_stubs="$(printf '%s\n' "${resp_body}" | naoko_core_s2_authors_to_stubs -)" || return 1
     fi
     ok_p=$((ok_p + 1))
     [[ -n "${page_stubs}" ]] || break
@@ -201,10 +226,10 @@ naoko_discover_paged_api() {
 }
 
 naoko_discover_stubs() {
-  local work_dir="$1" name_q="$2" orcid_q="$3" oa_q="$4" aff_q="$5" cc_q="$6" max_k="$7" browser_on="$8" u_ua="$9" u_ck="${10}" v_dir="${11}"
-  local resp="${work_dir}/disc.json" raw_stubs="" gs_snips="" rc=0 ok_cnt=0 err_cnt=0 had_stubs=0
+  local name_q="$1" orcid_q="$2" oa_q="$3" aff_q="$4" cc_q="$5" max_k="$6" browser_on="$7" u_ua="$8" u_ck="$9" v_dir="${10}" live_jar="${11:-}"
+  local resp_body="" raw_stubs="" gs_snips="" rc=0 ok_cnt=0 err_cnt=0 had_stubs=0 src="${NAOKO_CONFIG_ENGINES:-@ram}"
   if [[ -n "${oa_q}" || -n "${orcid_q}" ]]; then
-    rc=0; raw_stubs="$(naoko_discover_by_id "${resp}" "${orcid_q}" "${oa_q}" "${u_ua}" "${u_ck}" "${v_dir}")" || rc=$?
+    rc=0; raw_stubs="$(naoko_discover_by_id "${orcid_q}" "${oa_q}" "${u_ua}" "${u_ck}" "${v_dir}" "${live_jar}")" || rc=$?
     if [[ "${rc}" -eq 0 || "${rc}" -eq "${NAOKO_DISC_NO_MATCH}" ]]; then ok_cnt=1; else err_cnt=1; fi
     if [[ -n "${raw_stubs}" ]]; then
       had_stubs=1; naoko_filter_stubs "${raw_stubs}" "${aff_q}" "${cc_q}" "${max_k}" && return 0
@@ -216,23 +241,23 @@ naoko_discover_stubs() {
     fi
   fi
   if [[ -n "${name_q}" ]]; then
-    rc=0; naoko_discover_paged_api "openalex_authors" "${resp}" "${name_q}" "${aff_q}" "${cc_q}" "${max_k}" "${u_ua}" "${u_ck}" "${v_dir}" || rc=$?
+    rc=0; naoko_discover_paged_api "openalex_authors" "${name_q}" "${aff_q}" "${cc_q}" "${max_k}" "${u_ua}" "${u_ck}" "${v_dir}" "${live_jar}" || rc=$?
     [[ "${rc}" -eq 0 ]] && return 0
     if [[ "${rc}" -eq 4 ]]; then had_stubs=1; ok_cnt=$((ok_cnt + 1))
     elif [[ "${rc}" -eq "${NAOKO_DISC_NO_MATCH}" ]]; then ok_cnt=$((ok_cnt + 1))
     else err_cnt=$((err_cnt + 1)); fi
 
-    rc=0; naoko_discover_paged_api "semanticscholar_author_search" "${resp}" "${name_q}" "${aff_q}" "${cc_q}" "${max_k}" "${u_ua}" "${u_ck}" "${v_dir}" || rc=$?
+    rc=0; naoko_discover_paged_api "semanticscholar_author_search" "${name_q}" "${aff_q}" "${cc_q}" "${max_k}" "${u_ua}" "${u_ck}" "${v_dir}" "${live_jar}" || rc=$?
     [[ "${rc}" -eq 0 ]] && return 0
     if [[ "${rc}" -eq 4 ]]; then had_stubs=1; ok_cnt=$((ok_cnt + 1))
     elif [[ "${rc}" -eq "${NAOKO_DISC_NO_MATCH}" ]]; then ok_cnt=$((ok_cnt + 1))
     elif [[ "${ok_cnt}" -eq 0 || -n "${S2_API_KEY:-}" ]]; then err_cnt=$((err_cnt + 1)); fi
   fi
   if [[ "${browser_on}" == "1" && -n "${name_q}" ]]; then
-    rc=0; naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "google_scholar_profiles" "${resp}" "${name_q}" "" "" "" 1 "" "${u_ua}" "${u_ck}" "${v_dir}" 2>/dev/null || rc=$?
+    rc=0; resp_body="$(naoko_http_execute_engine "${src}" "google_scholar_profiles" "-" "${name_q}" "" "" "" 1 "" "${u_ua}" "${u_ck}" "${v_dir}" "cited_by_count:desc" "${live_jar}" 2>/dev/null)" || rc=$?
     if [[ "${rc}" -eq 0 ]]; then
       ok_cnt=$((ok_cnt + 1))
-      gs_snips="$(naoko_http_parse_html_snippets "html:gscholar_authors" "${resp}" 2>/dev/null || true)"
+      gs_snips="$(printf '%s\n' "${resp_body}" | naoko_http_parse_html_snippets "html:gscholar_authors" "-" 2>/dev/null || true)"
       [[ -n "${gs_snips}" ]] && raw_stubs="$(printf '%s\n' "${gs_snips}" \
         | _NK_NM="${name_q}" LC_ALL=C awk -F '\t' '
           NF >= 3 && $2 ~ /^[A-Za-z0-9_-]+$/ && length($2) >= 6 && length($2) <= 32 {
@@ -251,16 +276,16 @@ naoko_discover_stubs() {
 }
 
 naoko_fetch_gs_works() {
-  local resp="$1" author_id="$2" u_ua="$3" u_ck="$4" v_dir="$5" author_name="${6:-}"
-  local gs_id="${author_id#GS:}" caps="" max_p=2 per_p=100 page=1 chunk="" raw_cnt=0
+  local author_id="$1" u_ua="$2" u_ck="$3" v_dir="$4" author_name="${5:-}" live_jar="${6:-}"
+  local gs_id="${author_id#GS:}" caps="" max_p=2 per_p=100 page=1 resp_body="" chunk="" raw_cnt=0 src="${NAOKO_CONFIG_ENGINES:-@ram}"
   case "${gs_id}" in ''|*[!A-Za-z0-9_-]*) return 1 ;; esac
   [[ "${#gs_id}" -ge 6 && "${#gs_id}" -le 32 ]] || return 1
   caps="$(naoko_engine_page_caps "google_scholar_works")"
   max_p="${caps%%$'\t'*}"; per_p="${caps#*$'\t'}"
   while [[ "${page}" -le "${max_p}" ]]; do
-    naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "google_scholar_works" \
-      "${resp}" "" "" "${gs_id}" "" "${page}" "" "${u_ua}" "${u_ck}" "${v_dir}" 2>/dev/null || return 1
-    chunk="$(naoko_http_parse_html_snippets "html:gscholar_works" "${resp}" "${author_name}" 2>/dev/null)" || return 1
+    resp_body="$(naoko_http_execute_engine "${src}" "google_scholar_works" \
+      "-" "" "" "${gs_id}" "" "${page}" "" "${u_ua}" "${u_ck}" "${v_dir}" "cited_by_count:desc" "${live_jar}" 2>/dev/null)" || return 1
+    chunk="$(printf '%s\n' "${resp_body}" | naoko_http_parse_html_snippets "html:gscholar_works" "-" "${author_name}" 2>/dev/null)" || return 1
     [[ -n "${chunk}" ]] && printf '%s\n' "${chunk}"
     raw_cnt="$(printf '%s\n' "${chunk}" | LC_ALL=C awk 'NF >= 6 { c++ } END { print c + 0 }')"
     [[ "${raw_cnt}" -ge "${per_p}" ]] || break
@@ -270,27 +295,28 @@ naoko_fetch_gs_works() {
 }
 
 naoko_fetch_works_for_author() {
-  local work_dir="$1" author_id="$2" out_works="$3" u_ua="$4" u_ck="$5" v_dir="$6" author_name="${7:-}"
-  [[ -n "${work_dir}" && "${work_dir}" != "/" && -d "${work_dir}" && -n "${out_works}" ]] || return 1
-  : > "${out_works}"
-  local resp="${work_dir}/works_page.json" raw_stream="" rc=0
+  local author_id="$1" u_ua="$2" u_ck="$3" v_dir="$4" author_name="${5:-}" live_jar="${6:-}"
+  local raw_stream="" dedup_out="" first_ln="" rc=0
+  _NK_FETCHED_WORKS=""; _NK_FETCHED_HT="0:0"
   case "${author_id}" in
-    GS:*) raw_stream="$(naoko_fetch_gs_works "${resp}" "${author_id}" "${u_ua}" "${u_ck}" "${v_dir}" "${author_name}")" || rc=$? ;;
-    S2:*) raw_stream="$(naoko_fetch_s2_works "${resp}" "${author_id}" "${u_ua}" "${u_ck}" "${v_dir}")" || rc=$? ;;
-    *)    raw_stream="$(naoko_fetch_oa_works "${resp}" "${author_id}" "${u_ua}" "${u_ck}" "${v_dir}")" || rc=$? ;;
+    GS:*) raw_stream="$(naoko_fetch_gs_works "${author_id}" "${u_ua}" "${u_ck}" "${v_dir}" "${author_name}" "${live_jar}")" || rc=$? ;;
+    S2:*) raw_stream="$(naoko_fetch_s2_works "${author_id}" "${u_ua}" "${u_ck}" "${v_dir}" "${live_jar}")" || rc=$? ;;
+    *)    raw_stream="$(naoko_fetch_oa_works "${author_id}" "${u_ua}" "${u_ck}" "${v_dir}" "${live_jar}")" || rc=$? ;;
   esac
-  rm -f -- "${resp:?}"
-  if [[ "${rc}" -ne 0 ]]; then
-    : > "${out_works}"
-    return 1
-  fi
+  [[ "${rc}" -eq 0 ]] || return 1
   [[ -n "${raw_stream}" ]] || return 0
-  printf '%s\n' "${raw_stream}" | naoko_dedup_works_tsv > "${out_works}"
+  dedup_out="$(printf '%s\n' "${raw_stream}" | naoko_dedup_works_tsv)"
+  case "${dedup_out}" in
+    '#HT_STRATA'$'\t'*)
+      first_ln="${dedup_out%%$'\n'*}"; _NK_FETCHED_HT="${first_ln#*$'\t'}"
+      case "${dedup_out}" in *$'\n'*) _NK_FETCHED_WORKS="${dedup_out#*$'\n'}" ;; *) _NK_FETCHED_WORKS="" ;; esac ;;
+    *) _NK_FETCHED_WORKS="${dedup_out}" ;;
+  esac
 }
 
 naoko_engine_page_caps() {
-  local eng_id="$1" erow="" max_p="" per_p=""
-  erow="$(naoko_http_load_engine_row "${NAOKO_CONFIG_ENGINES}" "${eng_id}" 2>/dev/null || true)"
+  local eng_id="$1" erow="" max_p="" per_p="" src="${NAOKO_CONFIG_ENGINES:-@ram}"
+  erow="$(naoko_http_load_engine_row "${src}" "${eng_id}" 2>/dev/null || true)"
   naoko_core_tsv_split "${erow}"
   max_p="${_NK_COLS[21]:-}"; per_p="${_NK_COLS[22]:-}"
   naoko_core_validate_uint_range "${max_p}" 1 20 || max_p=5
@@ -300,22 +326,29 @@ naoko_engine_page_caps() {
 
 naoko_dedup_works_tsv() {
   LC_ALL=C awk -F '\t' -v cap="${NAOKO_MODEL_MAX_WORKS}" '
+    /^#HT_META\t/ { ht_tot = $2 + 0; next }
+    /^#HT_TOP_END$/ { ht_top = n + 0; next }
     /^#META\t/ { next }
     NF >= 6 && $1 != "" && !seen[$1]++ {
       n++
-      if (n <= (cap + 0)) { print }
+      if (n <= (cap + 0)) { W[n] = $0 }
+    }
+    END {
+      if (ht_tot > 0 && ht_top > 0) { printf "#HT_STRATA\t%d:%d\n", ht_tot, ht_top }
+      lim = (n < (cap + 0)) ? n : (cap + 0)
+      for (i = 1; i <= lim; i++) { print W[i] }
     }'
 }
 
 naoko_fetch_s2_works() {
-  local resp="$1" author_id="$2" u_ua="$3" u_ck="$4" v_dir="$5"
-  local s2_id="${author_id#S2:}" caps="" max_p=5 per_p=100 page=1 chunk="" mline="" raw_cnt=0
+  local author_id="$1" u_ua="$2" u_ck="$3" v_dir="$4" live_jar="${5:-}"
+  local s2_id="${author_id#S2:}" caps="" max_p=5 per_p=100 page=1 resp_body="" chunk="" mline="" raw_cnt=0 src="${NAOKO_CONFIG_ENGINES:-@ram}"
   caps="$(naoko_engine_page_caps "semanticscholar_author_papers")"
   max_p="${caps%%$'\t'*}"; per_p="${caps#*$'\t'}"
   while [[ "${page}" -le "${max_p}" ]]; do
-    naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "semanticscholar_author_papers" \
-      "${resp}" "" "" "${s2_id}" "" "${page}" "" "${u_ua}" "${u_ck}" "${v_dir}" 2>/dev/null || return 1
-    chunk="$(naoko_core_s2_papers_to_tsv "${resp}" "${author_id}" 1 "${page}" 2>/dev/null)" || return 1
+    resp_body="$(naoko_http_execute_engine "${src}" "semanticscholar_author_papers" \
+      "-" "" "" "${s2_id}" "" "${page}" "" "${u_ua}" "${u_ck}" "${v_dir}" "cited_by_count:desc" "${live_jar}" 2>/dev/null)" || return 1
+    chunk="$(printf '%s\n' "${resp_body}" | naoko_core_s2_papers_to_tsv - "${author_id}" 1 "${page}" 2>/dev/null)" || return 1
     mline="${chunk%%$'\n'*}"
     raw_cnt="${mline#*$'\t'}"
     printf '%s\n' "${chunk}"
@@ -326,18 +359,18 @@ naoko_fetch_s2_works() {
 }
 
 naoko_fetch_oa_page() {
-  local resp="$1" author_id="$2" page="$3" sort_by="$4" u_ua="$5" u_ck="$6" v_dir="$7"
-  naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "openalex_works" "${resp}" \
-    "" "" "${author_id}" "" "${page}" "" "${u_ua}" "${u_ck}" "${v_dir}" "${sort_by}" 2>/dev/null || return 1
-  naoko_core_openalex_works_to_tsv "${resp}" "${author_id}" 1 2>/dev/null
+  local author_id="$1" page="$2" sort_by="$3" u_ua="$4" u_ck="$5" v_dir="$6" live_jar="${7:-}" resp_body="" src="${NAOKO_CONFIG_ENGINES:-@ram}"
+  resp_body="$(naoko_http_execute_engine "${src}" "openalex_works" "-" \
+    "" "" "${author_id}" "" "${page}" "" "${u_ua}" "${u_ck}" "${v_dir}" "${sort_by}" "${live_jar}" 2>/dev/null)" || return 1
+  printf '%s\n' "${resp_body}" | naoko_core_openalex_works_to_tsv - "${author_id}" 1 2>/dev/null
 }
 
 naoko_fetch_oa_works() {
-  local resp="$1" author_id="$2" u_ua="$3" u_ck="$4" v_dir="$5"
+  local author_id="$1" u_ua="$2" u_ck="$3" v_dir="$4" live_jar="${5:-}"
   local caps="" max_p=5 per_p=200 chunk="" mline="" rest="" raw_cnt=0 meta_cnt=0 min_c=0
   caps="$(naoko_engine_page_caps "openalex_works")"
   max_p="${caps%%$'\t'*}"; per_p="${caps#*$'\t'}"
-  chunk="$(naoko_fetch_oa_page "${resp}" "${author_id}" 1 "cited_by_count:desc" "${u_ua}" "${u_ck}" "${v_dir}")" || return 1
+  chunk="$(naoko_fetch_oa_page "${author_id}" 1 "cited_by_count:desc" "${u_ua}" "${u_ck}" "${v_dir}" "${live_jar}")" || return 1
   mline="${chunk%%$'\n'*}"; rest="${mline#*$'\t'}"
   raw_cnt="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
   meta_cnt="${rest%%$'\t'*}"; min_c="${rest#*$'\t'}"
@@ -346,12 +379,14 @@ naoko_fetch_oa_works() {
 
   local budget=$((max_p * per_p)) used_p=1 rpage=1 page=2 req_p=2 sort_mode=""
   if [[ "${meta_cnt}" -gt "${budget}" ]]; then
+    printf '#HT_META\t%d\n' "${meta_cnt}"
     if [[ "${min_c}" -ge 10 && "${max_p}" -ge 4 ]]; then
-      chunk="$(naoko_fetch_oa_page "${resp}" "${author_id}" 2 "cited_by_count:desc" "${u_ua}" "${u_ck}" "${v_dir}")" || return 1
+      chunk="$(naoko_fetch_oa_page "${author_id}" 2 "cited_by_count:desc" "${u_ua}" "${u_ck}" "${v_dir}" "${live_jar}")" || return 1
       printf '%s\n' "${chunk}"; used_p=2
     fi
+    printf '#HT_TOP_END\n'
     while [[ "${rpage}" -le $((max_p - used_p)) ]]; do
-      chunk="$(naoko_fetch_oa_page "${resp}" "${author_id}" "${rpage}" "publication_year:desc" "${u_ua}" "${u_ck}" "${v_dir}")" || return 1
+      chunk="$(naoko_fetch_oa_page "${author_id}" "${rpage}" "publication_year:desc" "${u_ua}" "${u_ck}" "${v_dir}" "${live_jar}")" || return 1
       mline="${chunk%%$'\n'*}"; rest="${mline#*$'\t'}"; raw_cnt="${rest%%$'\t'*}"
       printf '%s\n' "${chunk}"
       [[ "${raw_cnt}" -ge "${per_p}" ]] || break
@@ -365,7 +400,7 @@ naoko_fetch_oa_works() {
     if [[ "${meta_cnt}" -eq 0 && "${page}" -eq "${max_p}" ]]; then
       sort_mode="publication_year:desc"; req_p=1
     fi
-    chunk="$(naoko_fetch_oa_page "${resp}" "${author_id}" "${req_p}" "${sort_mode}" "${u_ua}" "${u_ck}" "${v_dir}")" || return 1
+    chunk="$(naoko_fetch_oa_page "${author_id}" "${req_p}" "${sort_mode}" "${u_ua}" "${u_ck}" "${v_dir}" "${live_jar}")" || return 1
     mline="${chunk%%$'\n'*}"; rest="${mline#*$'\t'}"; raw_cnt="${rest%%$'\t'*}"
     printf '%s\n' "${chunk}"
     [[ "${raw_cnt}" -ge "${per_p}" ]] || break
@@ -374,29 +409,28 @@ naoko_fetch_oa_works() {
 }
 
 naoko_collect_web_snippets() {
-  local work_dir="$1" subj_name="$2" orc_h="$3" aff_h="$4" fld_h="$5" browser_on="$6" u_ua="$7" u_ck="$8" v_dir="$9"
-  naoko_core_interpolate_prompt "${NAOKO_CONFIG_PROMPTS}" "web_query_cv_v1" "${work_dir}" \
+  local subj_name="$1" orc_h="$2" aff_h="$3" fld_h="$4" browser_on="$5" u_ua="$6" u_ck="$7" v_dir="$8" live_jar="${9:-}"
+  local p_src="${NAOKO_CONFIG_PROMPTS:-@ram}" e_src="${NAOKO_CONFIG_ENGINES:-@ram}"
+  naoko_core_interpolate_prompt "${p_src}" "web_query_cv_v1" "-" \
     "${subj_name}" "5" "${orc_h}" "${aff_h}" "${fld_h}" "default_general" "" >/dev/null || return 1
-  local q_str="" req_f="${work_dir}/wsearch_req.json" resp_f="${work_dir}/wsearch_resp.out"
-  local eng="" cols="" caps="" per_p="" snips=""
-  q_str="$(cat "${work_dir}/prompt_usr.txt")"
+  local q_str="${_NK_PROMPT_USR}" req_json="" resp_body="" eng="" cols="" caps="" per_p="" snips=""
   for eng in tavily_search exa_search; do
     cols="title,url,content"
     [[ "${eng}" == "exa_search" ]] && cols="title,url,text"
     caps="$(naoko_engine_page_caps "${eng}")"; per_p="${caps#*$'\t'}"
-    naoko_json_build_llm_payload "${eng}" "" "" "${q_str}" "0.0" "${per_p}" > "${req_f}" 2>/dev/null || continue
-    if naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "${eng}" "${resp_f}" "${q_str}" "" "" "" 1 "${req_f}" "${u_ua}" "${u_ck}" "${v_dir}" 2>/dev/null; then
-      snips="$(naoko_json_query_table ".results" "${cols}" "${resp_f}" 2>/dev/null | LC_ALL=C awk -F '\t' '$1 != "" || $2 != "" || $3 != ""' || true)"
+    req_json="$(naoko_json_build_llm_payload "${eng}" "" "" "${q_str}" "0.0" "${per_p}" 2>/dev/null)" || continue
+    if resp_body="$(naoko_http_execute_engine "${e_src}" "${eng}" "-" "${q_str}" "" "" "" 1 "${req_json}" "${u_ua}" "${u_ck}" "${v_dir}" "cited_by_count:desc" "${live_jar}" 2>/dev/null)"; then
+      snips="$(printf '%s\n' "${resp_body}" | naoko_json_query_table ".results" "${cols}" - 2>/dev/null | LC_ALL=C awk -F '\t' '$1 != "" || $2 != "" || $3 != ""' || true)"
       [[ -n "${snips}" ]] && { printf '%s\n' "${snips}"; return 0; }
     fi
   done
-  if naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "brave_web_search" "${resp_f}" "${q_str}" "" "" "" 1 "" "${u_ua}" "${u_ck}" "${v_dir}" 2>/dev/null; then
-    snips="$(naoko_json_query_table ".web.results" "title,url,description" "${resp_f}" 2>/dev/null | LC_ALL=C awk -F '\t' '$1 != "" || $2 != "" || $3 != ""' || true)"
+  if resp_body="$(naoko_http_execute_engine "${e_src}" "brave_web_search" "-" "${q_str}" "" "" "" 1 "" "${u_ua}" "${u_ck}" "${v_dir}" "cited_by_count:desc" "${live_jar}" 2>/dev/null)"; then
+    snips="$(printf '%s\n' "${resp_body}" | naoko_json_query_table ".web.results" "title,url,description" - 2>/dev/null | LC_ALL=C awk -F '\t' '$1 != "" || $2 != "" || $3 != ""' || true)"
     [[ -n "${snips}" ]] && { printf '%s\n' "${snips}"; return 0; }
   fi
   if [[ "${browser_on}" == "1" ]]; then
-    if naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "duckduckgo_html" "${resp_f}" "${q_str}" "" "" "" 1 "" "${u_ua}" "${u_ck}" "${v_dir}" 2>/dev/null; then
-      snips="$(naoko_http_parse_html_snippets "html:ddg_results" "${resp_f}" 2>/dev/null || true)"
+    if resp_body="$(naoko_http_execute_engine "${e_src}" "duckduckgo_html" "-" "${q_str}" "" "" "" 1 "" "${u_ua}" "${u_ck}" "${v_dir}" "cited_by_count:desc" "${live_jar}" 2>/dev/null)"; then
+      snips="$(printf '%s\n' "${resp_body}" | naoko_http_parse_html_snippets "html:ddg_results" "-" 2>/dev/null || true)"
       [[ -n "${snips}" ]] && { printf '%s\n' "${snips}"; return 0; }
     fi
   fi
@@ -404,34 +438,33 @@ naoko_collect_web_snippets() {
 }
 
 naoko_try_llm_enrichment() {
-  local work_dir="$1" forced_eng="$2" subj_name="$3" max_k="$4" orc_h="$5" aff_h="$6" fld_h="$7" stubs_tsv="$8" browser_on="$9" u_ua="${10}" u_ck="${11}" v_dir="${12}"
-  local allowed_flds="" snips="" tmpl_id="cv_disambiguate_v1" p_meta="" temp="0.0" max_toks="1536" sys_txt="" usr_txt=""
-  naoko_core_prime_prompts "${NAOKO_CONFIG_PROMPTS}" || return 1
+  local forced_eng="$1" subj_name="$2" max_k="$3" orc_h="$4" aff_h="$5" fld_h="$6" stubs_tsv="$7" browser_on="$8" u_ua="$9" u_ck="${10}" v_dir="${11}" live_jar="${12:-}"
+  local allowed_flds="" snips="" tmpl_id="cv_disambiguate_v1" temp="0.0" max_toks="1536" sys_txt="" usr_txt=""
+  local p_src="${NAOKO_CONFIG_PROMPTS:-@ram}" e_src="${NAOKO_CONFIG_ENGINES:-@ram}"
+  naoko_core_prime_prompts "${p_src}" || return 1
   allowed_flds="$(naoko_allowed_fields_csv)"
-  snips="$(naoko_collect_web_snippets "${work_dir}" "${subj_name}" "${orc_h}" "${aff_h}" "${fld_h}" "${browser_on}" "${u_ua}" "${u_ck}" "${v_dir}" || true)"
+  snips="$(naoko_collect_web_snippets "${subj_name}" "${orc_h}" "${aff_h}" "${fld_h}" "${browser_on}" "${u_ua}" "${u_ck}" "${v_dir}" "${live_jar}" || true)"
   [[ -n "${snips}" ]] && tmpl_id="snippet_to_profile_v1"
 
-  p_meta="$(naoko_core_interpolate_prompt "${NAOKO_CONFIG_PROMPTS}" "${tmpl_id}" "${work_dir}" \
-    "${subj_name}" "${max_k}" "${orc_h}" "${aff_h}" "${fld_h}" "${allowed_flds}" "${stubs_tsv}" "${snips}")" || return 1
-  naoko_core_tsv_split "${p_meta}"
-  temp="${_NK_COLS[1]:-}"; max_toks="${_NK_COLS[2]:-}"
-  sys_txt="$(cat "${work_dir}/prompt_sys.txt")"
-  usr_txt="$(cat "${work_dir}/prompt_usr.txt")"
+  naoko_core_interpolate_prompt "${p_src}" "${tmpl_id}" "-" \
+    "${subj_name}" "${max_k}" "${orc_h}" "${aff_h}" "${fld_h}" "${allowed_flds}" "${stubs_tsv}" "${snips}" >/dev/null || return 1
+  temp="${_NK_PROMPT_TEMP}"; max_toks="${_NK_PROMPT_MAX_TOKS}"
+  sys_txt="${_NK_PROMPT_SYS}"; usr_txt="${_NK_PROMPT_USR}"
 
   local engines_list="openrouter_online perplexity_sonar gemini_grounded openai_responses_search"
   [[ -n "${forced_eng}" ]] && engines_list="${forced_eng}"
-  local eng="" erow="" menv="" dmod="" mod_name="" x_path="" post_f="${work_dir}/llm_req.json" resp_f="${work_dir}/llm_resp.json" rc=0 llm_txt=""
+  local eng="" erow="" menv="" dmod="" mod_name="" x_path="" post_json="" resp_body="" rc=0 llm_txt=""
   for eng in ${engines_list}; do
-    erow="$(naoko_http_load_engine_row "${NAOKO_CONFIG_ENGINES}" "${eng}" 2>/dev/null || true)"
+    erow="$(naoko_http_load_engine_row "${e_src}" "${eng}" 2>/dev/null || true)"
     [[ -n "${erow}" ]] || continue
     naoko_core_tsv_split "${erow}"
     menv="${_NK_COLS[14]:-}"; dmod="${_NK_COLS[15]:-}"; x_path="${_NK_COLS[23]:-}"; mod_name="${dmod}"
     if naoko_http_is_env_ident "${menv}" && [[ -n "${!menv:-}" ]]; then mod_name="${!menv}"; fi
-    naoko_json_build_llm_payload "${eng}" "${mod_name}" "${sys_txt}" "${usr_txt}" "${temp}" "${max_toks}" > "${post_f}" || continue
+    post_json="$(naoko_json_build_llm_payload "${eng}" "${mod_name}" "${sys_txt}" "${usr_txt}" "${temp}" "${max_toks}")" || continue
     rc=0
-    naoko_http_execute_engine "${NAOKO_CONFIG_ENGINES}" "${eng}" "${resp_f}" "${subj_name}" "" "" "" 1 "${post_f}" "${u_ua}" "${u_ck}" "${v_dir}" || rc=$?
+    resp_body="$(naoko_http_execute_engine "${e_src}" "${eng}" "-" "${subj_name}" "" "" "" 1 "${post_json}" "${u_ua}" "${u_ck}" "${v_dir}" "cited_by_count:desc" "${live_jar}")" || rc=$?
     [[ "${rc}" -eq "${NAOKO_HTTP_SKIP_NO_AUTH}" || "${rc}" -ne 0 ]] && continue
-    llm_txt="$(naoko_json_extract_llm_text "${x_path}" "${resp_f}" 2>/dev/null || true)"
+    llm_txt="$(printf '%s\n' "${resp_body}" | naoko_json_extract_llm_text "${x_path}" - 2>/dev/null || true)"
     if [[ -n "${llm_txt}" ]]; then
       naoko_json_parse_enrichment_tsv "${llm_txt}" "${allowed_flds}" && return 0
     fi
