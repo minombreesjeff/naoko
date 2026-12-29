@@ -15,11 +15,18 @@ _NK_CAND_WORKS=()
 _NK_CAND_HT=()
 _NK_FETCHED_WORKS=""
 _NK_FETCHED_HT="0:0"
+_NK_T1_STUBS=""; _NK_T1_SNIPS=""; _NK_T1_SNIPS_DONE=0
+_NK_P_NAME=""; _NK_P_ORC=""; _NK_P_OA=""; _NK_P_AFF=""; _NK_P_CC=""; _NK_P_FLD=""
+_NK_P_MAXK=5; _NK_P_BRW=0; _NK_P_UA=""; _NK_P_CK=""; _NK_P_VDIR=""; _NK_P_JAR=""; _NK_P_FENG=""; _NK_P_QLBL=""
+_NK_T2_N=0; _NK_T2_LLM_TID=0; _NK_OA_RAW=0; _NK_OA_META=0; _NK_OA_MINC=0
+_NK_T2_KIND=(); _NK_T2_CAND=(); _NK_T2_PAGE=(); _NK_ST_AID=(); _NK_ST_NM=(); _NK_ST_WC=()
+_NK_CLI_JOBS=""
 
 naoko_cleanup_trap() {
   [[ "${_NAOKO_RUNTIME_CLEANED}" -eq 0 ]] || return 0
   _NAOKO_RUNTIME_CLEANED=1
   _NK_LIVE_COOKIE_JAR=""
+  if [[ -n "${_NAOKO_UI_SH_LOADED:-}" ]]; then naoko_ui_cleanup; fi
 }
 
 naoko_reset_batch_ram() {
@@ -61,6 +68,7 @@ naoko_usage() {
     "Projection & Engine Controls:" \
     "  -y, --years INT              Projection horizon in years [1..40] (default: 10)" \
     "  -k, --max-candidates INT     Maximum parallel homonym profiles [1..32] (default: 5)" \
+    "  -j, --jobs INT               Worker thread concurrency [1..32] (default: auto heuristic)" \
     "      --mc-runs INT            Seeded Monte Carlo runs per profile [100..25000] (default: 3000)" \
     "      --seed UINT              Explicit deterministic integer seed override" \
     "      --engine ID              Force specific enrichment engine ID" \
@@ -304,6 +312,12 @@ naoko_fetch_works_for_author() {
     *)    raw_stream="$(naoko_fetch_oa_works "${author_id}" "${u_ua}" "${u_ck}" "${v_dir}" "${live_jar}")" || rc=$? ;;
   esac
   [[ "${rc}" -eq 0 ]] || return 1
+  naoko_unpack_dedup_works "${raw_stream}"
+}
+
+naoko_unpack_dedup_works() {
+  local raw_stream="${1:-}" dedup_out="" first_ln=""
+  _NK_FETCHED_WORKS=""; _NK_FETCHED_HT="0:0"
   [[ -n "${raw_stream}" ]] || return 0
   dedup_out="$(printf '%s\n' "${raw_stream}" | naoko_dedup_works_tsv)"
   case "${dedup_out}" in
@@ -443,7 +457,8 @@ naoko_try_llm_enrichment() {
   local p_src="${NAOKO_CONFIG_PROMPTS:-@ram}" e_src="${NAOKO_CONFIG_ENGINES:-@ram}"
   naoko_core_prime_prompts "${p_src}" || return 1
   allowed_flds="$(naoko_allowed_fields_csv)"
-  snips="$(naoko_collect_web_snippets "${subj_name}" "${orc_h}" "${aff_h}" "${fld_h}" "${browser_on}" "${u_ua}" "${u_ck}" "${v_dir}" "${live_jar}" || true)"
+  if [[ "${13:-0}" == "1" ]]; then snips="${14:-}"
+  else snips="$(naoko_collect_web_snippets "${subj_name}" "${orc_h}" "${aff_h}" "${fld_h}" "${browser_on}" "${u_ua}" "${u_ck}" "${v_dir}" "${live_jar}" || true)"; fi
   [[ -n "${snips}" ]] && tmpl_id="snippet_to_profile_v1"
 
   naoko_core_interpolate_prompt "${p_src}" "${tmpl_id}" "-" \
@@ -514,44 +529,282 @@ naoko_merge_candidate_meta() {
     "${deg}" "${pdoc}" "${hon}" "${py}" "${brd}" "${rnk}" "${gr}" "${conf}"
 }
 
+naoko_has_snippet_provider() {
+  local browser_on="${1:-0}"
+  [[ -n "${TAVILY_API_KEY:-}" || -n "${EXA_API_KEY:-}" || -n "${BRAVE_API_KEY:-}" || "${browser_on}" == "1" ]]
+}
+
+naoko_has_llm_provider() {
+  local no_llm="${1:-0}" forced_eng="${2:-}"
+  [[ "${no_llm}" != "1" ]] || return 1
+  [[ -n "${forced_eng}" || -n "${OPENROUTER_API_KEY:-}" || -n "${PERPLEXITY_API_KEY:-}" \
+     || -n "${GEMINI_API_KEY:-}" || -n "${OPENAI_API_KEY:-}" ]]
+}
+
+naoko_tier1_pool_task() {
+  local tid="$1"
+  if [[ "${tid}" -eq 1 ]]; then
+    naoko_discover_stubs "${_NK_P_NAME}" "${_NK_P_ORC}" "${_NK_P_OA}" "${_NK_P_AFF}" \
+      "${_NK_P_CC}" "${_NK_P_MAXK}" "${_NK_P_BRW}" "${_NK_P_UA}" "${_NK_P_CK}" "${_NK_P_VDIR}" "${_NK_P_JAR}"
+    return $?
+  fi
+  naoko_collect_web_snippets "${_NK_P_NAME}" "${_NK_P_ORC}" "${_NK_P_AFF}" "${_NK_P_FLD}" \
+    "${_NK_P_BRW}" "${_NK_P_UA}" "${_NK_P_CK}" "${_NK_P_VDIR}" "${_NK_P_JAR}" || true
+}
+
+naoko_run_tier1_discovery() {
+  local j_http="$1" pace_on="$2" no_llm="$3" forced_eng="$4" rc=0
+  _NK_T1_STUBS=""; _NK_T1_SNIPS=""; _NK_T1_SNIPS_DONE=0
+  if [[ -n "${_NAOKO_PARALLEL_SH_LOADED:-}" && "${j_http}" -ge 2 && -n "${_NK_P_NAME}" ]] \
+     && naoko_has_llm_provider "${no_llm}" "${forced_eng}" \
+     && naoko_has_snippet_provider "${_NK_P_BRW}"; then
+    naoko_parallel_reset
+    _NP_TASK_WEIGHT[1]=100; _NP_TASK_LABEL[1]="Bibliometric graph"
+    _NP_TASK_WEIGHT[2]=80;  _NP_TASK_LABEL[2]="Web CV snippets"
+    if naoko_parallel_run_pool "${j_http}" 2 naoko_tier1_pool_task "${pace_on}" 0 0; then
+      _NK_T1_STUBS="${_NP_OUT[1]:-}"; _NK_T1_SNIPS="${_NP_OUT[2]:-}"; _NK_T1_SNIPS_DONE=1
+      return "${_NP_RC[1]:-1}"
+    fi
+  fi
+  _NK_T1_STUBS="$(naoko_discover_stubs "${_NK_P_NAME}" "${_NK_P_ORC}" "${_NK_P_OA}" "${_NK_P_AFF}" \
+    "${_NK_P_CC}" "${_NK_P_MAXK}" "${_NK_P_BRW}" "${_NK_P_UA}" "${_NK_P_CK}" "${_NK_P_VDIR}" "${_NK_P_JAR}")" || rc=$?
+  return "${rc}"
+}
+
+naoko_parse_meta_line() {
+  local chunk="${1:-}" mline=""
+  _NK_OA_RAW=0; _NK_OA_META=0; _NK_OA_MINC=0
+  mline="${chunk%%$'\n'*}"
+  case "${mline}" in '#META'$'\t'*) ;; *) return 0 ;; esac
+  naoko_core_tsv_split "${mline}"
+  _NK_OA_RAW="${_NK_COLS[2]:-0}"; _NK_OA_META="${_NK_COLS[3]:-0}"; _NK_OA_MINC="${_NK_COLS[4]:-0}"
+}
+
+naoko_add_tier2_task() {
+  _NK_T2_N=$((_NK_T2_N + 1))
+  _NK_T2_KIND[${_NK_T2_N}]="$1"; _NK_T2_CAND[${_NK_T2_N}]="$2"; _NK_T2_PAGE[${_NK_T2_N}]="$3"
+  _NP_TASK_WEIGHT[${_NK_T2_N}]="$4"; _NP_TASK_LABEL[${_NK_T2_N}]="$5"; _NP_TASK_SERIAL[${_NK_T2_N}]="${6:-}"
+}
+
+naoko_schedule_tier2_tasks() {
+  local n_stubs="$1" run_llm="$2" s=1 p=1 p_cnt=1 lbl=""
+  local oa_caps="" oa_mp=5 oa_pp=200 oa_bud=1000 s2_caps="" s2_mp=5 s2_pp=100 aid="" nm="" wcnt=0
+  oa_caps="$(naoko_engine_page_caps "openalex_works")"; oa_mp="${oa_caps%%$'\t'*}"; oa_pp="${oa_caps#*$'\t'}"
+  oa_bud=$((oa_mp * oa_pp))
+  s2_caps="$(naoko_engine_page_caps "semanticscholar_author_papers")"; s2_mp="${s2_caps%%$'\t'*}"; s2_pp="${s2_caps#*$'\t'}"
+  naoko_parallel_reset
+  _NK_T2_N=0; _NK_T2_LLM_TID=0; _NK_T2_KIND=(); _NK_T2_CAND=(); _NK_T2_PAGE=()
+  while [[ "${s}" -le "${n_stubs}" ]]; do
+    aid="${_NK_ST_AID[${s}]}"; nm="${_NK_ST_NM[${s}]}"; wcnt="${_NK_ST_WC[${s}]:-0}"
+    case "${wcnt}" in ''|*[!0-9]*) wcnt=0 ;; esac
+    case "${aid}" in
+      GS:*) naoko_add_tier2_task "gs_full" "${s}" 1 200 "${nm}" "scholar.google.com" ;;
+      S2:*)
+        if [[ "${wcnt}" -ge 1 ]]; then
+          p_cnt=$(( (wcnt + s2_pp - 1) / s2_pp )); if [[ "${p_cnt}" -gt "${s2_mp}" ]]; then p_cnt="${s2_mp}"; fi
+          p=1
+          while [[ "${p}" -le "${p_cnt}" ]]; do
+            lbl="${nm}"; if [[ "${p_cnt}" -gt 1 ]]; then lbl="${nm} p${p}/${p_cnt}"; fi
+            naoko_add_tier2_task "s2_page" "${s}" "${p}" "${s2_pp}" "${lbl}"; p=$((p + 1))
+          done
+        else naoko_add_tier2_task "s2_full" "${s}" 1 150 "${nm}"; fi ;;
+      *)
+        if [[ "${wcnt}" -gt "${oa_bud}" ]]; then
+          naoko_add_tier2_task "oa_cited" "${s}" 1 "${oa_pp}" "${nm} (cited)"
+          naoko_add_tier2_task "oa_recent" "${s}" 1 "${oa_pp}" "${nm} (recent)"
+        elif [[ "${wcnt}" -ge 1 ]]; then
+          p_cnt=$(( (wcnt + oa_pp - 1) / oa_pp )); if [[ "${p_cnt}" -gt "${oa_mp}" ]]; then p_cnt="${oa_mp}"; fi
+          p=1
+          while [[ "${p}" -le "${p_cnt}" ]]; do
+            lbl="${nm}"; if [[ "${p_cnt}" -gt 1 ]]; then lbl="${nm} p${p}/${p_cnt}"; fi
+            naoko_add_tier2_task "oa_cited" "${s}" "${p}" "${oa_pp}" "${lbl}"; p=$((p + 1))
+          done
+        else naoko_add_tier2_task "oa_full" "${s}" 1 200 "${nm}"; fi ;;
+    esac
+    s=$((s + 1))
+  done
+  if [[ "${run_llm}" == "1" ]]; then
+    naoko_add_tier2_task "llm_enr" 0 1 500 "CV credentials"; _NK_T2_LLM_TID="${_NK_T2_N}"
+  fi
+}
+
+naoko_tier2_pool_task() {
+  local tid="$1" kind="${_NK_T2_KIND[$1]}" c="${_NK_T2_CAND[$1]}" pg="${_NK_T2_PAGE[$1]}"
+  local aid="" nm="" s2_id="" resp="" src="${NAOKO_CONFIG_ENGINES:-@ram}"
+  if [[ "${c}" -gt 0 ]]; then aid="${_NK_ST_AID[${c}]}"; nm="${_NK_ST_NM[${c}]}"; fi
+  case "${kind}" in
+    oa_cited)
+      naoko_parallel_status "${tid}" 35 "OpenAlex p${pg}"
+      naoko_fetch_oa_page "${aid}" "${pg}" "cited_by_count:desc" "${_NK_P_UA}" "${_NK_P_CK}" "${_NK_P_VDIR}" "${_NK_P_JAR}" || return 1
+      naoko_parallel_status "${tid}" 100 "OpenAlex p${pg}" ;;
+    oa_recent)
+      naoko_parallel_status "${tid}" 35 "OpenAlex recent"
+      naoko_fetch_oa_page "${aid}" "${pg}" "publication_year:desc" "${_NK_P_UA}" "${_NK_P_CK}" "${_NK_P_VDIR}" "${_NK_P_JAR}" || return 1
+      naoko_parallel_status "${tid}" 100 "OpenAlex recent" ;;
+    oa_full)
+      naoko_parallel_status "${tid}" 35 "OpenAlex works"
+      naoko_fetch_oa_works "${aid}" "${_NK_P_UA}" "${_NK_P_CK}" "${_NK_P_VDIR}" "${_NK_P_JAR}" || return 1
+      naoko_parallel_status "${tid}" 100 "OpenAlex works" ;;
+    s2_page)
+      s2_id="${aid#S2:}"; naoko_parallel_status "${tid}" 35 "S2 p${pg}"
+      resp="$(naoko_http_execute_engine "${src}" "semanticscholar_author_papers" "-" "" "" "${s2_id}" "" "${pg}" "" "${_NK_P_UA}" "${_NK_P_CK}" "${_NK_P_VDIR}" "cited_by_count:desc" "${_NK_P_JAR}" 2>/dev/null)" || return 1
+      printf '%s\n' "${resp}" | naoko_core_s2_papers_to_tsv - "${aid}" 1 "${pg}" 2>/dev/null || return 1
+      naoko_parallel_status "${tid}" 100 "S2 p${pg}" ;;
+    s2_full)
+      naoko_parallel_status "${tid}" 35 "S2 works"
+      naoko_fetch_s2_works "${aid}" "${_NK_P_UA}" "${_NK_P_CK}" "${_NK_P_VDIR}" "${_NK_P_JAR}" || return 1
+      naoko_parallel_status "${tid}" 100 "S2 works" ;;
+    gs_full)
+      naoko_parallel_status "${tid}" 35 "Scholar works"
+      naoko_fetch_gs_works "${aid}" "${_NK_P_UA}" "${_NK_P_CK}" "${_NK_P_VDIR}" "${nm}" "${_NK_P_JAR}" || return 1
+      naoko_parallel_status "${tid}" 100 "Scholar works" ;;
+    llm_enr)
+      naoko_parallel_status "${tid}" 35 "CV search-LLM"
+      naoko_try_llm_enrichment "${_NK_P_FENG}" "${_NK_P_QLBL}" "${_NK_P_MAXK}" "${_NK_P_ORC}" "${_NK_P_AFF}" \
+        "${_NK_P_FLD}" "${_NK_T1_STUBS}" "${_NK_P_BRW}" "${_NK_P_UA}" "${_NK_P_CK}" "${_NK_P_VDIR}" "${_NK_P_JAR}" \
+        "${_NK_T1_SNIPS_DONE}" "${_NK_T1_SNIPS}" || true
+      naoko_parallel_status "${tid}" 100 "CV search-LLM" ;;
+  esac
+}
+
+naoko_reassemble_oa_strat() {
+  local aid="$1" c1_out="$2" c2_out="$3" r1_out="$4" has_r1="$5" max_p="$6" per_p="$7" wcnt="$8"
+  local meta_c=0 min_c=0 used_p=1 rpage=1 raw_r=0 chunk=""
+  naoko_parse_meta_line "${c1_out}"; meta_c="${_NK_OA_META}"; min_c="${_NK_OA_MINC}"
+  if [[ "${meta_c}" -le $((max_p * per_p)) ]]; then meta_c="${wcnt}"; fi
+  printf '#HT_META\t%d\n%s\n' "${meta_c}" "${c1_out}"
+  if [[ "${min_c}" -ge 10 && "${max_p}" -ge 4 ]]; then
+    if [[ -n "${c2_out}" ]]; then chunk="${c2_out}"
+    else chunk="$(naoko_fetch_oa_page "${aid}" 2 "cited_by_count:desc" "${_NK_P_UA}" "${_NK_P_CK}" "${_NK_P_VDIR}" "${_NK_P_JAR}")" || return 1; fi
+    printf '%s\n' "${chunk}"; used_p=2
+  fi
+  printf '#HT_TOP_END\n'
+  if [[ "${has_r1}" == "1" ]]; then
+    printf '%s\n' "${r1_out}"
+    naoko_parse_meta_line "${r1_out}"; raw_r="${_NK_OA_RAW}"
+    [[ "${raw_r}" -ge "${per_p}" ]] || return 0
+    rpage=2
+  fi
+  while [[ "${rpage}" -le $((max_p - used_p)) ]]; do
+    chunk="$(naoko_fetch_oa_page "${aid}" "${rpage}" "publication_year:desc" "${_NK_P_UA}" "${_NK_P_CK}" "${_NK_P_VDIR}" "${_NK_P_JAR}")" || return 1
+    naoko_parse_meta_line "${chunk}"; raw_r="${_NK_OA_RAW}"
+    printf '%s\n' "${chunk}"
+    [[ "${raw_r}" -ge "${per_p}" ]] || break
+    rpage=$((rpage + 1))
+  done
+}
+
+naoko_reassemble_cand_raw() {
+  local s="$1" aid="${_NK_ST_AID[$1]}" wcnt="${_NK_ST_WC[$1]:-0}" t=1
+  local c_p1="" c_p2="" r_p1="" has_r1=0 max_pg=0 last_raw=0 meta1=0 chunk=""
+  while [[ "${t}" -le "${_NK_T2_N}" ]]; do
+    if [[ "${_NK_T2_CAND[${t}]}" -eq "${s}" ]]; then
+      [[ "${_NP_RC[${t}]:-1}" -eq 0 ]] || return 1
+      case "${_NK_T2_KIND[${t}]}" in
+        oa_full|s2_full|gs_full) printf '%s\n' "${_NP_OUT[${t}]:-}"; return 0 ;;
+        oa_recent) r_p1="${_NP_OUT[${t}]:-}"; has_r1=1 ;;
+        oa_cited|s2_page)
+          if [[ "${_NK_T2_PAGE[${t}]}" -eq 1 ]]; then c_p1="${_NP_OUT[${t}]:-}"
+          elif [[ "${_NK_T2_PAGE[${t}]}" -eq 2 ]]; then c_p2="${_NP_OUT[${t}]:-}"; fi
+          max_pg="${_NK_T2_PAGE[${t}]}" ;;
+      esac
+    fi
+    t=$((t + 1))
+  done
+  local caps="" mp=5 pp=200 p=1 s2_id="${aid#S2:}" src="${NAOKO_CONFIG_ENGINES:-@ram}" smode="" rpg=0 resp=""
+  if [[ "${aid}" == S2:* ]]; then caps="$(naoko_engine_page_caps "semanticscholar_author_papers")"
+  else caps="$(naoko_engine_page_caps "openalex_works")"; fi
+  mp="${caps%%$'\t'*}"; pp="${caps#*$'\t'}"
+  naoko_parse_meta_line "${c_p1}"; meta1="${_NK_OA_META}"
+  if [[ "${aid}" != S2:* && ( "${has_r1}" -eq 1 || "${meta1}" -gt $((mp * pp)) ) ]]; then
+    naoko_reassemble_oa_strat "${aid}" "${c_p1}" "${c_p2}" "${r_p1}" "${has_r1}" "${mp}" "${pp}" "${wcnt}"
+    return $?
+  fi
+  t=1
+  while [[ "${t}" -le "${_NK_T2_N}" ]]; do
+    if [[ "${_NK_T2_CAND[${t}]}" -eq "${s}" ]]; then
+      chunk="${_NP_OUT[${t}]:-}"; printf '%s\n' "${chunk}"
+      naoko_parse_meta_line "${chunk}"; last_raw="${_NK_OA_RAW}"
+      [[ "${last_raw}" -ge "${pp}" ]] || return 0
+    fi
+    t=$((t + 1))
+  done
+  p=$((max_pg + 1))
+  while [[ "${p}" -le "${mp}" ]]; do
+    if [[ "${aid}" == S2:* ]]; then
+      resp="$(naoko_http_execute_engine "${src}" "semanticscholar_author_papers" "-" "" "" "${s2_id}" "" "${p}" "" "${_NK_P_UA}" "${_NK_P_CK}" "${_NK_P_VDIR}" "cited_by_count:desc" "${_NK_P_JAR}" 2>/dev/null)" || return 1
+      chunk="$(printf '%s\n' "${resp}" | naoko_core_s2_papers_to_tsv - "${aid}" 1 "${p}" 2>/dev/null)" || return 1
+    else
+      smode="cited_by_count:desc"; rpg="${p}"
+      if [[ "${meta1}" -eq 0 && "${p}" -eq "${mp}" ]]; then smode="publication_year:desc"; rpg=1; fi
+      chunk="$(naoko_fetch_oa_page "${aid}" "${rpg}" "${smode}" "${_NK_P_UA}" "${_NK_P_CK}" "${_NK_P_VDIR}" "${_NK_P_JAR}")" || return 1
+    fi
+    naoko_parse_meta_line "${chunk}"; last_raw="${_NK_OA_RAW}"
+    printf '%s\n' "${chunk}"
+    [[ "${last_raw}" -ge "${pp}" ]] || break
+    p=$((p + 1))
+  done
+}
+
+naoko_push_split_cand() {
+  local aid="$1" base15="$2" cur_yr="$3" user_seed="$4" max_k="$5"
+  local split_out="" w1="" w2="" n_sp=1 sub_i=0
+  split_out="$({ [[ -z "${_NK_FETCHED_WORKS}" ]] || printf '%s\n' "${_NK_FETCHED_WORKS}"; } | naoko_model_split_chimera "-")" || return 1
+  case $'\n'"${split_out}" in *$'\n2\t'*) n_sp=2 ;; esac
+  w1="$(printf '%s\n' "${split_out}" | LC_ALL=C awk '/^1\t/{sub(/^1\t/, ""); print}')"
+  if [[ "${n_sp}" -eq 2 ]]; then w2="$(printf '%s\n' "${split_out}" | LC_ALL=C awk '/^2\t/{sub(/^2\t/, ""); print}')"; fi
+  while [[ "${sub_i}" -lt "${n_sp}" ]]; do
+    [[ "${_NK_CAND_COUNT}" -lt "${max_k}" ]] || return 0
+    sub_i=$((sub_i + 1))
+    local row15="${base15}" cid="${aid}" shex="" wcur="${w1}" hcur="${_NK_FETCHED_HT}"
+    if [[ "${n_sp}" -gt 1 ]]; then
+      cid="${aid}#p${sub_i}"; hcur="0:0"; if [[ "${sub_i}" -eq 2 ]]; then wcur="${w2}"; fi
+      naoko_core_tsv_split "${base15}"
+      row15="$(printf '%s\t%s [homonym-split #%d]\t%s\t%s\t%s\tauto\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        "${cid}" "${_NK_COLS[2]:-}" "${sub_i}" "${_NK_COLS[3]:-}" "${_NK_COLS[4]:-}" "${_NK_COLS[5]:-}" \
+        "${_NK_COLS[7]:-}" "${_NK_COLS[8]:-}" "${_NK_COLS[9]:-}" "${_NK_COLS[10]:-}" "${_NK_COLS[11]:-}" \
+        "${_NK_COLS[12]:-}" "${_NK_COLS[13]:-}" "${_NK_COLS[14]:-}" "${_NK_COLS[15]:-}")"
+    fi
+    shex="$(naoko_compute_seed_hex "${cid}" "${user_seed}")"
+    naoko_push_candidate_ram "$(printf '%s\t%s\t%s' "${row15}" "${cur_yr}" "${shex}")" "${wcur}" "${hcur}"
+  done
+}
+
 naoko_assemble_live_batch() {
   local stubs_tsv="$1" enr_tsv="$2" fld_opt="$3" deg_opt="$4" pdoc_opt="$5"
   local hon_opt="$6" py_opt="$7" brd_opt="$8" gr_opt="$9" cur_yr="${10}" user_seed="${11}"
   local max_k="${12}" u_ua="${13}" u_ck="${14}" v_dir="${15}" live_jar="${16:-}"
-  local idx=0 rem_s="${stubs_tsv}" line=""
-  naoko_reset_batch_ram
+  local j_http="${17:-1}" pace_on="${18:-0}" run_llm="${19:-0}" show_ui="${20:-0}"
+  local n_s=0 idx=1 rem_s="${stubs_tsv}" line="" st_lines=() st_orcs=() raw_w="" eline="" base15=""
+  _NK_P_UA="${u_ua}"; _NK_P_CK="${u_ck}"; _NK_P_VDIR="${v_dir}"; _NK_P_JAR="${live_jar}"
+  _NK_ST_AID=(); _NK_ST_NM=(); _NK_ST_WC=()
   while [[ -n "${rem_s}" ]]; do
     case "${rem_s}" in *$'\n'*) line="${rem_s%%$'\n'*}"; rem_s="${rem_s#*$'\n'}" ;; *) line="${rem_s}"; rem_s="" ;; esac
     [[ -n "${line}" ]] || continue
-    idx=$((idx + 1))
+    n_s=$((n_s + 1)); st_lines[${n_s}]="${line}"
     naoko_core_tsv_split "${line}"
-    local aid="${_NK_COLS[1]:-}" s_nm="${_NK_COLS[2]:-}" s_orc="${_NK_COLS[3]:-}"
-    local eline="" base15="" split_out="" w1="" w2="" n_sp=1 sub_i=0
-    if ! naoko_fetch_works_for_author "${aid}" "${u_ua}" "${u_ck}" "${v_dir}" "${s_nm}" "${live_jar}"; then
-      naoko_core_log_err "Retrieval failed while fetching works for candidate: ${aid}"
-      return 1
-    fi
-    [[ -n "${enr_tsv}" ]] && eline="$(naoko_json_match_enrichment_row "${aid}" "${s_orc}" "${idx}" "${stubs_tsv}" "${enr_tsv}")"
-    base15="$(naoko_merge_candidate_meta "${line}" "${eline}" "${fld_opt}" "${deg_opt}" "${pdoc_opt}" "${hon_opt}" "${py_opt}" "${brd_opt}" "${gr_opt}")"
-    split_out="$({ [[ -z "${_NK_FETCHED_WORKS}" ]] || printf '%s\n' "${_NK_FETCHED_WORKS}"; } | naoko_model_split_chimera "-")" || return 1
-    case $'\n'"${split_out}" in *$'\n2\t'*) n_sp=2 ;; esac
-    w1="$(printf '%s\n' "${split_out}" | LC_ALL=C awk '/^1\t/{sub(/^1\t/, ""); print}')"
-    [[ "${n_sp}" -eq 2 ]] && w2="$(printf '%s\n' "${split_out}" | LC_ALL=C awk '/^2\t/{sub(/^2\t/, ""); print}')"
-    while [[ "${sub_i}" -lt "${n_sp}" ]]; do
-      [[ "${_NK_CAND_COUNT}" -lt "${max_k}" ]] || break 2
-      sub_i=$((sub_i + 1))
-      local row15="${base15}" cid="${aid}" shex="" wcur="${w1}" hcur="${_NK_FETCHED_HT}"
-      if [[ "${n_sp}" -gt 1 ]]; then
-        cid="${aid}#p${sub_i}"; hcur="0:0"; [[ "${sub_i}" -eq 2 ]] && wcur="${w2}"
-        naoko_core_tsv_split "${base15}"
-        row15="$(printf '%s\t%s [homonym-split #%d]\t%s\t%s\t%s\tauto\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-          "${cid}" "${_NK_COLS[2]:-}" "${sub_i}" "${_NK_COLS[3]:-}" "${_NK_COLS[4]:-}" "${_NK_COLS[5]:-}" \
-          "${_NK_COLS[7]:-}" "${_NK_COLS[8]:-}" "${_NK_COLS[9]:-}" "${_NK_COLS[10]:-}" "${_NK_COLS[11]:-}" \
-          "${_NK_COLS[12]:-}" "${_NK_COLS[13]:-}" "${_NK_COLS[14]:-}" "${_NK_COLS[15]:-}")"
+    _NK_ST_AID[${n_s}]="${_NK_COLS[1]:-}"; _NK_ST_NM[${n_s}]="${_NK_COLS[2]:-}"
+    st_orcs[${n_s}]="${_NK_COLS[3]:-}"; _NK_ST_WC[${n_s}]="${_NK_COLS[6]:-0}"
+  done
+  if [[ -n "${_NAOKO_PARALLEL_SH_LOADED:-}" && "${n_s}" -gt 0 ]]; then
+    naoko_schedule_tier2_tasks "${n_s}" "${run_llm}"
+    naoko_parallel_run_pool "${j_http}" "${_NK_T2_N}" naoko_tier2_pool_task "${pace_on}" "${show_ui}" 1 || return 1
+    if [[ "${run_llm}" == "1" && "${_NK_T2_LLM_TID}" -gt 0 ]]; then enr_tsv="${_NP_OUT[${_NK_T2_LLM_TID}]:-}"; fi
+  fi
+  naoko_reset_batch_ram
+  while [[ "${idx}" -le "${n_s}" && "${_NK_CAND_COUNT}" -lt "${max_k}" ]]; do
+    if [[ -n "${_NAOKO_PARALLEL_SH_LOADED:-}" ]]; then
+      if ! raw_w="$(naoko_reassemble_cand_raw "${idx}")"; then
+        naoko_core_log_err "Retrieval failed while fetching works for candidate: ${_NK_ST_AID[${idx}]}"; return 1
       fi
-      shex="$(naoko_compute_seed_hex "${cid}" "${user_seed}")"
-      naoko_push_candidate_ram "$(printf '%s\t%s\t%s' "${row15}" "${cur_yr}" "${shex}")" "${wcur}" "${hcur}"
-    done
+      naoko_unpack_dedup_works "${raw_w}"
+    elif ! naoko_fetch_works_for_author "${_NK_ST_AID[${idx}]}" "${u_ua}" "${u_ck}" "${v_dir}" "${_NK_ST_NM[${idx}]}" "${live_jar}"; then
+      naoko_core_log_err "Retrieval failed while fetching works for candidate: ${_NK_ST_AID[${idx}]}"; return 1
+    fi
+    eline=""; if [[ -n "${enr_tsv}" ]]; then eline="$(naoko_json_match_enrichment_row "${_NK_ST_AID[${idx}]}" "${st_orcs[${idx}]}" "${idx}" "${stubs_tsv}" "${enr_tsv}")"; fi
+    base15="$(naoko_merge_candidate_meta "${st_lines[${idx}]}" "${eline}" "${fld_opt}" "${deg_opt}" "${pdoc_opt}" "${hon_opt}" "${py_opt}" "${brd_opt}" "${gr_opt}")"
+    naoko_push_split_cand "${_NK_ST_AID[${idx}]}" "${base15}" "${cur_yr}" "${user_seed}" "${max_k}" || return 1
+    idx=$((idx + 1))
   done
 }
 
@@ -705,54 +958,86 @@ naoko_emit_final_output() {
   esac
 }
 
+naoko_emit_phase() {
+  if [[ -n "${_NAOKO_UI_SH_LOADED:-}" ]]; then naoko_ui_phase "$1"
+  elif [[ "${2:-0}" != "1" ]]; then naoko_core_log_info "$1"; fi
+}
+
+naoko_resolve_jobs_safe() {
+  if [[ -n "${_NAOKO_PARALLEL_SH_LOADED:-}" ]]; then naoko_parallel_resolve_jobs "$@"
+  else printf '1\n'; fi
+}
+
+naoko_run_live_stage() {
+  local no_llm="$1" forced_eng="$2" name_q="$3" orcid_q="$4" oa_q="$5" aff_q="$6" cc_q="$7" fld_q="$8"
+  local deg_q="$9" pdoc_q="${10}" hon_q="${11}" py_q="${12}" brd_q="${13}" gr_q="${14}" cur_yr="${15}"
+  local user_seed="${16}" max_k="${17}" browser_on="${18}" u_ua="${19}" u_ck="${20}" v_dir="${21}"
+  local live_jar="${22}" quiet="${23}" show_ui="${24}" jobs_q="${25}"
+  local e_src="${NAOKO_CONFIG_ENGINES:-@ram}" j_http=1 r_prov=3 pace_on=0 llm_act=0 disc_rc=0 n_st=0 p_noun="profiles" enr_tsv=""
+  if [[ ( -n "${u_ck}" || -n "${live_jar}" ) && "${browser_on}" != "1" && "${quiet}" != "1" ]]; then
+    naoko_core_log_warn "Cookies loaded without --enable-browser-engines; keyless HTML engines remain disabled."
+  fi
+  naoko_http_prime_runtime "${e_src}" || return "${NAOKO_EXIT_RUNTIME}"
+  if naoko_has_llm_provider "${no_llm}" "${forced_eng}"; then llm_act=1; fi
+  j_http="$(naoko_resolve_jobs_safe "${jobs_q}" "http" "${max_k}" "${llm_act}")"
+  if [[ -n "${_NAOKO_PARALLEL_SH_LOADED:-}" ]]; then r_prov="$(naoko_parallel_provider_ceiling "http")"; fi
+  if [[ "${j_http}" -gt "${r_prov}" ]]; then pace_on=1; fi
+  _NK_P_NAME="${name_q}"; _NK_P_ORC="${orcid_q}"; _NK_P_OA="${oa_q}"; _NK_P_AFF="${aff_q}"; _NK_P_CC="${cc_q}"
+  _NK_P_FLD="${fld_q}"; _NK_P_MAXK="${max_k}"; _NK_P_BRW="${browser_on}"; _NK_P_UA="${u_ua}"; _NK_P_CK="${u_ck}"
+  _NK_P_VDIR="${v_dir}"; _NK_P_JAR="${live_jar}"; _NK_P_FENG="${forced_eng}"; _NK_P_QLBL="${name_q:-${orcid_q:-${oa_q}}}"
+  naoko_emit_phase "Searching bibliometric graphs for \"${_NK_P_QLBL}\" (threads: ${j_http}, max_candidates: ${max_k})" "${quiet}"
+  naoko_run_tier1_discovery "${j_http}" "${pace_on}" "${no_llm}" "${forced_eng}" || disc_rc=$?
+  if [[ -z "${_NK_T1_STUBS}" ]]; then
+    if [[ "${disc_rc}" -eq "${NAOKO_DISC_NO_MATCH}" ]]; then naoko_core_log_info "Thank God I'm not on that one."
+    else naoko_core_log_err "Bibliometric discovery failed due to a retrieval or connectivity error."; fi
+    return "${NAOKO_EXIT_RUNTIME}"
+  fi
+  n_st="$(printf '%s\n' "${_NK_T1_STUBS}" | LC_ALL=C awk 'NF > 0 { c++ } END { print c + 0 }')"
+  if [[ "${n_st}" -eq 1 ]]; then p_noun="profile"; fi
+  naoko_emit_phase "Pouring candidate works & CV credentials (${n_st} ${p_noun})" "${quiet}"
+  if [[ -z "${_NAOKO_PARALLEL_SH_LOADED:-}" && "${llm_act}" -eq 1 ]]; then
+    enr_tsv="$(naoko_try_llm_enrichment "${forced_eng}" "${_NK_P_QLBL}" "${max_k}" "${orcid_q}" "${aff_q}" "${fld_q}" "${_NK_T1_STUBS}" "${browser_on}" "${u_ua}" "${u_ck}" "${v_dir}" "${live_jar}" || true)"
+  fi
+  naoko_assemble_live_batch "${_NK_T1_STUBS}" "${enr_tsv}" "${fld_q}" "${deg_q}" "${pdoc_q}" "${hon_q}" "${py_q}" \
+    "${brd_q}" "${gr_q}" "${cur_yr}" "${user_seed}" "${max_k}" "${u_ua}" "${u_ck}" "${v_dir}" "${live_jar}" \
+    "${j_http}" "${pace_on}" "${llm_act}" "${show_ui}" || return "${NAOKO_EXIT_RUNTIME}"
+}
+
 naoko_run_pipeline() {
   local from_snap="$1" from_file="$2" save_snap="$3" no_llm="$4" forced_eng="$5"
   local name_q="$6" orcid_q="$7" oa_q="$8" aff_q="$9" cc_q="${10}" fld_q="${11}"
   local deg_q="${12}" pdoc_q="${13}" hon_q="${14}" py_q="${15}" brd_q="${16}" gr_q="${17}"
   local years_t="${18}" max_k="${19}" mc_runs="${20}" user_seed="${21}" fmt="${22}"
-  local quiet="${23}" browser_on="${24}" u_ua="${25}" u_ck="${26}" v_dir="${27}" snap_k="${28:-${NAOKO_MODEL_MAX_CANDIDATES}}"
+  local quiet="${23}" browser_on="${24}" u_ua="${25}" u_ck="${26}" v_dir="${27}" snap_k="${28:-${NAOKO_MODEL_MAX_CANDIDATES}}" jobs_q="${29:-${_NK_CLI_JOBS:-}}"
 
-  local cur_yr="" stubs_tsv="" enr_tsv="" reports_tsv="" live_jar="${_NK_LIVE_COOKIE_JAR}"
-  local f_src="${NAOKO_CONFIG_FIELDS:-@ram}" e_src="${NAOKO_CONFIG_ENGINES:-@ram}"
+  local cur_yr="" reports_tsv="" live_jar="${_NK_LIVE_COOKIE_JAR}" show_ui=0 j_cpu=1
+  local f_src="${NAOKO_CONFIG_FIELDS:-@ram}"
+  if [[ "${quiet}" != "1" ]]; then show_ui=1; fi
+  if [[ -n "${_NAOKO_UI_SH_LOADED:-}" ]]; then naoko_ui_init "${quiet}"; fi
   cur_yr="$(naoko_core_current_year)"
 
   if [[ -n "${from_snap}" ]]; then
-    [[ "${quiet}" == "1" ]] || naoko_core_log_info "Loading deterministic snapshot ${from_snap}..."
+    naoko_emit_phase "Loading deterministic snapshot ${from_snap}" "${quiet}"
     naoko_load_snapshot_bundle "${from_snap}" "${user_seed}" "${snap_k}" || return "${NAOKO_EXIT_RUNTIME}"
   elif [[ -n "${from_file}" ]]; then
-    [[ "${quiet}" == "1" ]] || naoko_core_log_info "Ingesting local works from ${from_file}..."
+    naoko_emit_phase "Ingesting local works from ${from_file}" "${quiet}"
     naoko_build_file_batch "${from_file}" "${name_q}" "${orcid_q}" "${aff_q}" \
       "${cc_q}" "${fld_q}" "${deg_q}" "${pdoc_q}" "${hon_q}" "${py_q}" "${brd_q}" "${gr_q}" "${cur_yr}" "${user_seed}" "${max_k}" || return "${NAOKO_EXIT_RUNTIME}"
   else
-    if [[ ( -n "${u_ck}" || -n "${live_jar}" ) && "${browser_on}" != "1" && "${quiet}" != "1" ]]; then
-      naoko_core_log_warn "Cookies loaded without --enable-browser-engines; keyless HTML engines remain disabled."
-    fi
-    naoko_http_prime_runtime "${e_src}" || return "${NAOKO_EXIT_RUNTIME}"
-    [[ "${quiet}" == "1" ]] || naoko_core_log_info "Querying bibliometric engines (max_candidates=${max_k})..."
-    local disc_rc=0
-    stubs_tsv="$(naoko_discover_stubs "${name_q}" "${orcid_q}" "${oa_q}" "${aff_q}" "${cc_q}" "${max_k}" "${browser_on}" "${u_ua}" "${u_ck}" "${v_dir}" "${live_jar}")" || disc_rc=$?
-    if [[ -z "${stubs_tsv}" ]]; then
-      if [[ "${disc_rc}" -eq "${NAOKO_DISC_NO_MATCH}" ]]; then
-        naoko_core_log_info "Thank God I'm not on that one."
-      else
-        naoko_core_log_err "Bibliometric discovery failed due to a retrieval or connectivity error."
-      fi
-      return "${NAOKO_EXIT_RUNTIME}"
-    fi
-    if [[ "${no_llm}" != "1" ]]; then
-      local q_label="${name_q:-${orcid_q:-${oa_q}}}"
-      enr_tsv="$(naoko_try_llm_enrichment "${forced_eng}" "${q_label}" "${max_k}" "${orcid_q}" "${aff_q}" "${fld_q}" "${stubs_tsv}" "${browser_on}" "${u_ua}" "${u_ck}" "${v_dir}" "${live_jar}" || true)"
-    fi
-    naoko_assemble_live_batch "${stubs_tsv}" "${enr_tsv}" "${fld_q}" "${deg_q}" "${pdoc_q}" \
-      "${hon_q}" "${py_q}" "${brd_q}" "${gr_q}" "${cur_yr}" "${user_seed}" "${max_k}" "${u_ua}" "${u_ck}" "${v_dir}" "${live_jar}" || return "${NAOKO_EXIT_RUNTIME}"
+    naoko_run_live_stage "${no_llm}" "${forced_eng}" "${name_q}" "${orcid_q}" "${oa_q}" "${aff_q}" "${cc_q}" \
+      "${fld_q}" "${deg_q}" "${pdoc_q}" "${hon_q}" "${py_q}" "${brd_q}" "${gr_q}" "${cur_yr}" \
+      "${user_seed}" "${max_k}" "${browser_on}" "${u_ua}" "${u_ck}" "${v_dir}" "${live_jar}" \
+      "${quiet}" "${show_ui}" "${jobs_q}" || return "${NAOKO_EXIT_RUNTIME}"
   fi
 
   if [[ -n "${save_snap}" ]]; then
     naoko_save_snapshot_bundle "${save_snap}" || return "${NAOKO_EXIT_RUNTIME}"
-    [[ "${quiet}" == "1" ]] || naoko_core_log_info "Saved deterministic snapshot to ${save_snap}"
+    naoko_emit_phase "Saved deterministic snapshot to ${save_snap}" "${quiet}"
   fi
 
-  reports_tsv="$(naoko_model_evaluate_batch "${f_src}" "@ram" "${years_t}" "${mc_runs}")" || return "${NAOKO_EXIT_RUNTIME}"
+  j_cpu="$(naoko_resolve_jobs_safe "${jobs_q}" "cpu" "${_NK_CAND_COUNT}" 0)"
+  naoko_emit_phase "Running seeded Q-Monte Carlo & Bayesian psychometric synthesis (${mc_runs} runs/profile)" "${quiet}"
+  reports_tsv="$(naoko_model_evaluate_batch "${f_src}" "@ram" "${years_t}" "${mc_runs}" "${j_cpu}" "${show_ui}")" || return "${NAOKO_EXIT_RUNTIME}"
   { [[ -z "${reports_tsv}" ]] || printf '%s\n' "${reports_tsv}"; } | naoko_emit_final_output "${fmt}" "-" || return "${NAOKO_EXIT_RUNTIME}"
   return "${NAOKO_EXIT_OK}"
 }
@@ -814,6 +1099,7 @@ naoko_main() {
   local name_q="" orcid_q="" oa_q="" aff_q="" cc_q="" fld_q="auto" fmt="text" quiet="0" pos_name="" from_file=""
   local save_snap="" from_snap="" deg_q="" pdoc_q="" hon_q="" py_q="" brd_q="" gr_q="" years_t="10" max_k="5" mc_runs="3000" user_seed="" forced_eng="" no_llm="0" browser_on="0"
   local u_ua="" u_ck="" v_dir="${XDG_CONFIG_HOME:-${HOME:-}/.config}/naoko/sessions" from_browser="" ck_rc=0 snap_k="${NAOKO_MODEL_MAX_CANDIDATES}"
+  _NK_CLI_JOBS=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
       -h|--help)        naoko_usage; return "${NAOKO_EXIT_OK}" ;;
@@ -836,6 +1122,8 @@ naoko_main() {
       --grants)         gr_q="$(naoko_parse_uint_opt "$1" "$#" "${2:-}" 0 500)" || return "${NAOKO_EXIT_USAGE}"; shift 2 ;;
       -y|--years)       years_t="$(naoko_parse_uint_opt "$1" "$#" "${2:-}" 1 40)" || return "${NAOKO_EXIT_USAGE}"; shift 2 ;;
       -k|--max-candidates) max_k="$(naoko_parse_uint_opt "$1" "$#" "${2:-}" 1 32)" || return "${NAOKO_EXIT_USAGE}"; snap_k="${max_k}"; shift 2 ;;
+      -j|--jobs)        _NK_CLI_JOBS="$(naoko_parse_uint_opt "$1" "$#" "${2:-}" 1 32)" || return "${NAOKO_EXIT_USAGE}"; shift 2 ;;
+      -j?*)             _NK_CLI_JOBS="$(naoko_parse_uint_opt "-j" 2 "${1#-j}" 1 32)" || return "${NAOKO_EXIT_USAGE}"; shift ;;
       --mc-runs)        mc_runs="$(naoko_parse_uint_opt "$1" "$#" "${2:-}" 100 25000)" || return "${NAOKO_EXIT_USAGE}"; shift 2 ;;
       --seed)           user_seed="$(naoko_parse_uint_opt "$1" "$#" "${2:-}" 0 2147483647)" || return "${NAOKO_EXIT_USAGE}"; shift 2 ;;
       --engine)         forced_eng="$(naoko_parse_validated_opt "$1" "$#" "${2:-}")" || return "${NAOKO_EXIT_USAGE}"; shift 2 ;;
