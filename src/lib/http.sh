@@ -132,7 +132,8 @@ BEGIN {
 
 # HTML snippet & works extractors for browser-capable engines (ddg_results, gscholar_authors, gscholar_works).
 readonly _NAOKO_HTTP_AWK_HTML='
-function _nh_strip_tags(s) {
+function _nh_strip_tags(s,    _ci) {
+  for (_ci = 1; _ci <= 31; _ci++) { gsub(sprintf("%c", _ci), " ", s) }
   gsub(/<script[^>]*>[^<]*<\/script>/, " ", s)
   gsub(/<style[^>]*>[^<]*<\/style>/, " ", s)
   gsub(/<[^>]+>/, " ", s)
@@ -409,35 +410,43 @@ naoko_http_default_ua_flat() {
 }
 
 _NAOKO_HTTP_ENG_SRC=""
-_NAOKO_HTTP_ENG_FLAT=""
+_NAOKO_ENGINES_FLAT=""
 _NAOKO_HTTP_ENG_TBL=""
 _NAOKO_HTTP_ENG_HOSTS=""
 naoko_http_get_engines_flat() {
-  local src="${1:-}"
-  if [[ -n "${src}" && "${src}" != "-" && "${_NAOKO_HTTP_ENG_SRC}" == "${src}" && -n "${_NAOKO_HTTP_ENG_FLAT}" ]]; then
-    printf '%s\n' "${_NAOKO_HTTP_ENG_FLAT}"
+  local src="${1:-@ram}"
+  if [[ -n "${_NAOKO_ENGINES_FLAT}" && ( "${src}" == "@ram" || "${src}" == "${_NAOKO_HTTP_ENG_SRC}" || "${src}" == "${NAOKO_CONFIG_ENGINES:-}" ) ]]; then
+    printf '%s\n' "${_NAOKO_ENGINES_FLAT}"
     return 0
+  fi
+  if [[ -n "${_NAOKO_CFG_ENGINES:-}" && ( "${src}" == "@ram" || "${src}" == "${NAOKO_CONFIG_ENGINES:-}" ) ]]; then
+    printf '%s\n' "${_NAOKO_CFG_ENGINES}" | naoko_json_flatten -
+    return $?
   fi
   naoko_json_flatten "${src}"
 }
 
 naoko_http_prime_runtime() {
-  local src="${1:-}"
-  [[ -n "${src}" && -f "${src}" ]] || return 1
-  _NAOKO_HTTP_ENG_FLAT="$(naoko_json_flatten "${src}")" || return 1
-  _NAOKO_HTTP_ENG_SRC="${src}"
-  _NAOKO_HTTP_ENG_HOSTS="$(naoko_http_load_allowed_hosts_flat "${_NAOKO_HTTP_ENG_FLAT}")" || return 1
+  local src="${1:-@ram}"
+  if [[ -n "${_NAOKO_CFG_ENGINES:-}" && ( "${src}" == "@ram" || "${src}" == "${NAOKO_CONFIG_ENGINES:-}" ) ]]; then
+    _NAOKO_ENGINES_FLAT="$(printf '%s\n' "${_NAOKO_CFG_ENGINES}" | naoko_json_flatten -)" || return 1
+    _NAOKO_HTTP_ENG_SRC="@ram"
+  else
+    [[ -n "${src}" && -f "${src}" ]] || return 1
+    _NAOKO_ENGINES_FLAT="$(naoko_json_flatten "${src}")" || return 1
+    _NAOKO_HTTP_ENG_SRC="${src}"
+  fi
+  _NAOKO_HTTP_ENG_HOSTS="$(naoko_http_load_allowed_hosts_flat "${_NAOKO_ENGINES_FLAT}")" || return 1
   local ecols="id,kind,enabled_by_default,priority,method,host,url_template,"
   ecols="${ecols}accept_header,content_type,auth_mode,auth_env,auth_header,auth_prefix,"
   ecols="${ecols}model_env,default_model,prompt_template_id,connect_timeout_s,max_time_s,"
   ecols="${ecols}max_bytes,max_retries,max_pages,per_page,response_extract_path,"
   ecols="${ecols}allow_custom_ua,allow_custom_cookies"
-  _NAOKO_HTTP_ENG_TBL="$(printf '%s\n' "${_NAOKO_HTTP_ENG_FLAT}" \
+  _NAOKO_HTTP_ENG_TBL="$(printf '%s\n' "${_NAOKO_ENGINES_FLAT}" \
     | naoko_json_table_flat ".engines" "${ecols}")" || return 1
   naoko_http_curl_supports_flag "--proto" || true
   return 0
 }
-
 naoko_http_default_ua() {
   local flat=""
   flat="$(naoko_http_get_engines_flat "${1:-}" 2>/dev/null)" || true
@@ -473,8 +482,8 @@ naoko_http_load_engine_row_flat() {
 }
 
 naoko_http_load_engine_row() {
-  local src="${1:-}" eng_id="${2:-}" flat=""
-  if [[ -n "${src}" && "${src}" == "${_NAOKO_HTTP_ENG_SRC}" && -n "${_NAOKO_HTTP_ENG_TBL}" ]]; then
+  local src="${1:-@ram}" eng_id="${2:-}" flat=""
+  if [[ -n "${_NAOKO_HTTP_ENG_TBL}" && ( "${src}" == "@ram" || "${src}" == "${_NAOKO_HTTP_ENG_SRC}" || "${src}" == "${NAOKO_CONFIG_ENGINES:-}" ) ]]; then
     printf '%s\n' "${_NAOKO_HTTP_ENG_TBL}" | _NH_ID="${eng_id}" LC_ALL=C awk -F '\t' '
       BEGIN { t = ENVIRON["_NH_ID"]; found = 0 }
       $1 == t { print $0; found = 1; exit 0 }
@@ -484,7 +493,6 @@ naoko_http_load_engine_row() {
   flat="$(naoko_http_get_engines_flat "${src}")" || return 1
   naoko_http_load_engine_row_flat "${flat}" "${2:-}"
 }
-
 naoko_http_resolve_auth_line() {
   local auth_mode="${1:-none}"
   local auth_env="${2:-}"
@@ -533,30 +541,54 @@ naoko_http_curl_supports_flag() {
 }
 
 naoko_http_build_cfg_stdin() {
-  local method="${1:-GET}"
-  local url="${2:-}"
-  local accept_hdr="${3:-}"
-  local content_type="${4:-}"
-  local sess_cfg="${5:-}"
-  local auth_line="${6:-}"
-  local post_file="${7:-}"
+  local method="${1:-GET}" url="${2:-}" accept_hdr="${3:-}" content_type="${4:-}"
+  local sess_cfg="${5:-}" auth_line="${6:-}" post_arg="${7:-}"
   printf 'url = %s\nrequest = %s\n' "$(naoko_session_curl_quote "${url}")" "$(naoko_session_curl_quote "${method}")"
   [[ -n "${accept_hdr}" ]]   && printf 'header = %s\n' "$(naoko_session_curl_quote "Accept: ${accept_hdr}")"
   [[ -n "${content_type}" ]] && printf 'header = %s\n' "$(naoko_session_curl_quote "Content-Type: ${content_type}")"
   [[ -n "${sess_cfg}" ]]     && printf '%s\n' "${sess_cfg}"
   [[ -n "${auth_line}" ]]    && printf '%s\n' "${auth_line}"
-  if [[ "${method}" == "POST" && -n "${post_file}" ]]; then
-    [[ -f "${post_file}" && -r "${post_file}" ]] || { printf 'ERR\tENOENT\tmissing_post_file\n' >&2; return 1; }
-    printf 'data-binary = %s\n' "$(naoko_session_curl_quote "@${post_file}")"
+  if [[ "${method}" == "POST" && -n "${post_arg}" ]]; then
+    case "${post_arg}" in
+      \{*|\[*) printf 'data-binary = %s\n' "$(naoko_session_curl_quote "${post_arg}")" ;;
+      *)
+        [[ -f "${post_arg}" && -r "${post_arg}" ]] || { printf 'ERR\tENOENT\tmissing_post_file\n' >&2; return 1; }
+        printf 'data-binary = %s\n' "$(naoko_session_curl_quote "@${post_arg}")" ;;
+    esac
   fi
   return 0
 }
+
+readonly _NAOKO_HTTP_AWK_STREAM_GUARD='
+BEGIN {
+  for (i = 1; i <= 255; i++) { m[sprintf("%02x", i)] = sprintf("%c", i) }
+  m["00"] = sprintf("%c", 1); err = 0; tot = 0; tail_b = ""
+}
+{
+  h = tolower($0); gsub(/[[:space:]]/, "", h); nb = (length(h) - (length(h) % 2)) / 2; tot += nb
+  if (tot > (cap + 0) + 64) { err = 65; exit 65 }
+  chunk = ""
+  for (k = 1; k < length(h); k += 2) { chunk = chunk m[substr(h, k, 2)] }
+  comb = tail_b chunk
+  if (length(comb) > 64) {
+    printf "%s", substr(comb, 1, length(comb) - 64)
+    tail_b = substr(comb, length(comb) - 63)
+  } else { tail_b = comb }
+}
+END {
+  if (err != 0) { exit err }
+  tr = "\n__NAOKO_HTTP_STATUS__:"; p = index(tail_b, tr)
+  tr_len = (p > 0) ? (length(tail_b) - p + 1) : ((substr(tail_b, 1, 22) == "__NAOKO_HTTP_STATUS__:") ? length(tail_b) : 0)
+  if ((tot - tr_len) > (cap + 0)) { exit 65 }
+  printf "%s", tail_b
+}
+'
 
 naoko_http_send() {
   local method="${1:-GET}" url="${2:-}" host="${3:-}" allowed_nl="${4:-}"
   local accept_hdr="${5:-application/json}" content_type="${6:-}" auth_line="${7:-}"
   local sess_cfg="${8:-}" conn_to="${9:-6}" max_to="${10:-25}" max_b="${11:-2097152}"
-  local max_ret="${12:-2}" post_file="${13:-}" out_file="${14:-}"
+  local max_ret="${12:-2}" post_arg="${13:-}" out_file="${14:--}"
 
   naoko_http_validate_url_and_host "${url}" "${host}" "${allowed_nl}" || return 1
   [[ -n "${out_file}" ]] || { printf 'ERR\tEINVAL\tmissing_http_out_file\n' >&2; return 1; }
@@ -565,39 +597,39 @@ naoko_http_send() {
 
   local pinned_ip="" cfg_stdin="" curl_bin="${NAOKO_CURL_BIN:-curl}"
   pinned_ip="$(naoko_http_resolve_and_pin_ip "${host}")" || return 1
-  cfg_stdin="$(naoko_http_build_cfg_stdin "${method}" "${url}" "${accept_hdr}" "${content_type}" "${sess_cfg}" "${auth_line}" "${post_file}")" || return 1
+  cfg_stdin="$(naoko_http_build_cfg_stdin "${method}" "${url}" "${accept_hdr}" "${content_type}" "${sess_cfg}" "${auth_line}" "${post_arg}")" || return 1
 
-  local curl_args=( "--silent" "--show-error" "--max-redirs" "0" "--connect-timeout" "${conn_to}" "--max-time" "${max_to}" "--max-filesize" "${max_b}" "-w" "%{http_code}" "-o" "${out_file}" )
-  if naoko_http_curl_supports_flag "--proto"; then
-    curl_args=( "${curl_args[@]}" "--proto" "=https" )
-  fi
-  if naoko_http_curl_supports_flag "--tlsv1.2"; then
-    curl_args=( "${curl_args[@]}" "--tlsv1.2" )
-  fi
+  local curl_args=( "--silent" "--show-error" "--max-redirs" "0" "--connect-timeout" "${conn_to}" "--max-time" "${max_to}" "--max-filesize" "${max_b}" "-w" "\n__NAOKO_HTTP_STATUS__:%{http_code}" )
+  naoko_http_curl_supports_flag "--proto" && curl_args=( "${curl_args[@]}" "--proto" "=https" )
+  naoko_http_curl_supports_flag "--tlsv1.2" && curl_args=( "${curl_args[@]}" "--tlsv1.2" )
   if [[ -n "${pinned_ip}" ]] && naoko_http_curl_supports_flag "--resolve"; then
     curl_args=( "${curl_args[@]}" "--resolve" "${host}:443:${pinned_ip}" )
   fi
 
-  local attempt=0 max_attempts=$((max_ret + 1)) http_code="" curl_rc=0 fsz=0
+  local attempt=0 max_attempts=$((max_ret + 1)) raw="" body="" http_code="" curl_rc=0
   while [[ "${attempt}" -lt "${max_attempts}" ]]; do
-    attempt=$((attempt + 1)); : > "${out_file}"; curl_rc=0
-    http_code="$(printf '%s\n' "${cfg_stdin}" \
-      | "${curl_bin}" "${curl_args[@]}" --config - 2>/dev/null)" || curl_rc=$?
-    if [[ -f "${out_file}" ]]; then
-      fsz="$(LC_ALL=C od -An -v -tx1 < "${out_file}" 2>/dev/null | LC_ALL=C awk -v cap="${max_b}" '
-        { gsub(/[[:space:]]/, ""); n += length($0); if (n > (cap + 0) * 2) exit 0 }
-        END { printf "%.0f\n", (n - (n % 2)) / 2 }')"
-      if [[ "${fsz}" -gt "${max_b}" ]]; then
-        rm -f -- "${out_file:?}"; printf 'ERR\tES5\thttp_response_exceeded_%d_bytes\n' "${max_b}" >&2; return 1
-      fi
+    attempt=$((attempt + 1)); curl_rc=0; raw=""
+    raw="$(printf '%s\n' "${cfg_stdin}" | "${curl_bin}" "${curl_args[@]}" --config - 2>/dev/null \
+      | LC_ALL=C od -An -v -tx1 2>/dev/null \
+      | LC_ALL=C awk -v cap="${max_b}" "${_NAOKO_HTTP_AWK_STREAM_GUARD}")" || curl_rc=$?
+    if [[ "${curl_rc}" -eq 65 || "${curl_rc}" -eq 63 ]]; then
+      printf 'ERR\tES5\thttp_response_exceeded_%d_bytes\n' "${max_b}" >&2; return 1
     fi
+    case "${raw}" in
+      *$'\n__NAOKO_HTTP_STATUS__:'*)
+        http_code="${raw##*$'\n'__NAOKO_HTTP_STATUS__:}"; body="${raw%$'\n'__NAOKO_HTTP_STATUS__:*}" ;;
+      __NAOKO_HTTP_STATUS__:*) http_code="${raw#__NAOKO_HTTP_STATUS__:}"; body="" ;;
+      *) http_code="000"; body="" ;;
+    esac
     case "${http_code}" in
-      200|201|202|204) [[ "${curl_rc}" -eq 0 ]] && return 0 ;;
+      200|201|202|204)
+        if [[ "${curl_rc}" -eq 0 ]]; then
+          if [[ "${out_file}" == "-" ]]; then [[ -z "${body}" ]] || printf '%s' "${body}"; else printf '%s' "${body}" > "${out_file}"; fi
+          return 0
+        fi ;;
       404) [[ "${curl_rc}" -eq 0 ]] && return "${NAOKO_HTTP_NOT_FOUND}"; break ;;
       429|500|502|503|504|"000"|"")
-        if [[ "${attempt}" -lt "${max_attempts}" ]]; then
-          naoko_http_sleep_backoff_ms "${attempt}" 600 5000; continue
-        fi ;;
+        if [[ "${attempt}" -lt "${max_attempts}" ]]; then naoko_http_sleep_backoff_ms "${attempt}" 600 5000; continue; fi ;;
       *) printf 'ERR\tEHTTP\tengine_host_%s_http_%s\n' "${host}" "${http_code}" >&2; return 1 ;;
     esac
   done
@@ -606,9 +638,9 @@ naoko_http_send() {
 }
 
 naoko_http_execute_engine() {
-  local engines_json="${1:-}" engine_id="${2:-}" out_file="${3:-}" query_str="${4:-}"
+  local engines_json="${1:-@ram}" engine_id="${2:-}" out_file="${3:--}" query_str="${4:-}"
   local target_id="${5:-}" author_id="${6:-}" orcid_id="${7:-}" page="${8:-1}"
-  local post_body_file="${9:-}" argv_ua="${10:-}" argv_cookie="${11:-}" vault_dir="${12:-}"
+  local post_body_arg="${9:-}" argv_ua="${10:-}" argv_cookie="${11:-}" vault_dir="${12:-}"
 
   naoko_http_require_deps || return 1
   local flat_eng="" erow="" allowed_nl="" def_ua=""
@@ -616,7 +648,7 @@ naoko_http_execute_engine() {
   erow="$(naoko_http_load_engine_row "${engines_json}" "${engine_id}")" || {
     printf 'ERR\tENOENT\tunknown_engine_id:%s\n' "${engine_id}" >&2; return 1
   }
-  if [[ "${engines_json}" == "${_NAOKO_HTTP_ENG_SRC}" && -n "${_NAOKO_HTTP_ENG_HOSTS}" ]]; then
+  if [[ -n "${_NAOKO_HTTP_ENG_HOSTS}" && ( "${engines_json}" == "@ram" || "${engines_json}" == "${_NAOKO_HTTP_ENG_SRC}" || "${engines_json}" == "${NAOKO_CONFIG_ENGINES:-}" ) ]]; then
     allowed_nl="${_NAOKO_HTTP_ENG_HOSTS}"
   else
     allowed_nl="$(naoko_http_load_allowed_hosts_flat "${flat_eng}")" || return 1
@@ -637,23 +669,27 @@ naoko_http_execute_engine() {
   if naoko_http_is_env_ident "${menv}" && [[ -n "${!menv:-}" ]]; then
     model_val="${!menv}"
   fi
-  local sort_by="${13:-cited_by_count:desc}" offset=$(( (page - 1) * ppage )) full_url="" sess_cfg=""
+  local sort_by="${13:-cited_by_count:desc}" live_jar="${14:-}" offset=$(( (page - 1) * ppage )) full_url="" sess_cfg=""
   full_url="$(naoko_http_expand_url "${utmpl}" "${query_str}" "${target_id}" "${author_id}" "${orcid_id}" "${model_val}" "${ppage}" "${page}" "${offset}" "${sort_by}")" || return 1
-  sess_cfg="$(naoko_session_build_curl_config "${def_ua}" "${al_ua}" "${al_ck}" "${host}" "${argv_ua}" "${argv_cookie}" "${vault_dir}")" || return 1
+  sess_cfg="$(naoko_session_build_curl_config "${def_ua}" "${al_ua}" "${al_ck}" "${host}" "${argv_ua}" "${argv_cookie}" "${vault_dir}" 0 "${live_jar}")" || return 1
 
   naoko_http_send "${method}" "${full_url}" "${host}" "${allowed_nl}" "${acc}" "${ctype}" \
-    "${auth_line}" "${sess_cfg}" "${cto}" "${mto}" "${maxb}" "${mret}" "${post_body_file}" "${out_file}"
+    "${auth_line}" "${sess_cfg}" "${cto}" "${mto}" "${maxb}" "${mret}" "${post_body_arg}" "${out_file}"
 }
 
 naoko_http_parse_html_snippets() {
   local mode="${1:-html:ddg_results}"
-  local html_file="${2:-}"
+  local html_file="${2:--}"
   local author_surname="${3:-}"
-  [[ -f "${html_file}" && -r "${html_file}" ]] || {
-    printf 'ERR\tENOENT\tmissing_html_file\n' >&2
-    return 1
-  }
-  LC_ALL=C od -An -v -tx1 < "${html_file}" 2>/dev/null | LC_ALL=C awk '
+  if [[ "${html_file}" != "-" ]]; then
+    [[ -f "${html_file}" && -r "${html_file}" ]] || {
+      printf 'ERR\tENOENT\tmissing_html_file\n' >&2
+      return 1
+    }
+    naoko_http_parse_html_snippets "${mode}" "-" "${author_surname}" < "${html_file}"
+    return $?
+  fi
+  LC_ALL=C od -An -v -tx1 2>/dev/null | LC_ALL=C awk '
     BEGIN { for (i = 1; i <= 255; i++) m[sprintf("%02x", i)] = sprintf("%c", i) }
     {
       h = tolower($0); gsub(/[[:space:]]/, "", h); tot += length(h)
