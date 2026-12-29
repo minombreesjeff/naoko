@@ -54,6 +54,8 @@ source "${REPO_ROOT}/src/lib/crypto.sh"
 source "${REPO_ROOT}/src/lib/compress.sh"
 source "${REPO_ROOT}/src/lib/math.sh"
 source "${REPO_ROOT}/src/lib/json.sh"
+source "${REPO_ROOT}/src/lib/parallel.sh"
+source "${REPO_ROOT}/src/lib/ui.sh"
 source "${REPO_ROOT}/src/lib/session.sh"
 source "${REPO_ROOT}/src/lib/cookies_live.sh"
 source "${REPO_ROOT}/src/lib/http.sh"
@@ -154,7 +156,8 @@ akagi_suite_static_and_config() {
        "${REPO_ROOT}/src/harness/akagi.sh" \
        "${REPO_ROOT}/src/lib/core.sh" "${REPO_ROOT}/src/lib/crypto.sh" \
        "${REPO_ROOT}/src/lib/compress.sh" "${REPO_ROOT}/src/lib/math.sh" \
-       "${REPO_ROOT}/src/lib/json.sh" "${REPO_ROOT}/src/lib/session.sh" \
+       "${REPO_ROOT}/src/lib/json.sh" "${REPO_ROOT}/src/lib/parallel.sh" \
+       "${REPO_ROOT}/src/lib/ui.sh" "${REPO_ROOT}/src/lib/session.sh" \
        "${REPO_ROOT}/src/lib/cookies_live.sh" "${REPO_ROOT}/src/lib/http.sh" \
        "${REPO_ROOT}/src/lib/tabular.sh" "${REPO_ROOT}/src/lib/models.sh"; do
     [[ -f "${f}" ]] || continue
@@ -194,13 +197,15 @@ akagi_suite_core() {
   source "${REPO_ROOT}/src/lib/compress.sh"
   source "${REPO_ROOT}/src/lib/math.sh"
   source "${REPO_ROOT}/src/lib/json.sh"
+  source "${REPO_ROOT}/src/lib/parallel.sh"
+  source "${REPO_ROOT}/src/lib/ui.sh"
   source "${REPO_ROOT}/src/lib/session.sh"
   source "${REPO_ROOT}/src/lib/cookies_live.sh"
   source "${REPO_ROOT}/src/lib/http.sh"
   source "${REPO_ROOT}/src/lib/tabular.sh"
   source "${REPO_ROOT}/src/lib/models.sh"
   source "${REPO_ROOT}/src/frontend.sh"
-  akagi_ok "double-source include guards idempotent across all 11 modules"
+  akagi_ok "double-source include guards idempotent across all 13 modules"
 
   sha="$(printf 'abc' | naoko_core_sha256 || true)"
   akagi_assert_eq "NIST SHA-256('abc') digest" "${sha}" "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
@@ -799,8 +804,11 @@ akagi_suite_discovery_outcomes() {
   rc=0
   err_nomatch="$(MOCK_LOG_DIR="${wdir}" NAOKO_CURL_BIN="${wdir}/mock_curl.sh" NAOKO_HTTP_MOCK_DNS_IP="104.18.12.34" \
     NAOKO_HTTP_FAST_TEST=1 NO_COLOR=1 bash "${NAOKO_BIN}" "Walter Valvano" --no-llm 2>&1 >/dev/null)" || rc=$?
-  akagi_assert_eq "E2E clean zero-match exits 1 and prints relief message" "${rc}:${err_nomatch}" \
-    $'1:Querying bibliometric engines (max_candidates=5)...\nThank God I'\''m not on that one.'
+  case "${rc}:${err_nomatch}" in
+    '1:==> Searching bibliometric graphs for "Walter Valvano" (threads: '*", max_candidates: 5)"$'\n'"Thank God I'm not on that one.")
+      akagi_ok "E2E clean zero-match exits 1 and prints Homebrew header + relief message" ;;
+    *) akagi_fail "E2E clean zero-match exits 1 and prints relief message" "${rc}:${err_nomatch}" ;;
+  esac
 
   rc=0
   err_oa404="$(MOCK_LOG_DIR="${wdir}" NAOKO_CURL_BIN="${wdir}/mock_curl.sh" NAOKO_HTTP_MOCK_DNS_IP="104.18.12.34" \
@@ -1595,6 +1603,109 @@ akagi_suite_phase3_kernels() {
     "${ht_hdr}:${out_ht}:$(LC_ALL=C awk -v a="${q_ht}" -v b="${q_noht}" 'BEGIN{printf "%d", ((a+0.0)<(b+0.0))}')" "1:1500:400:460:1"
 }
 
+akagi_p4_pool_worker() {
+  local t="$1"
+  naoko_parallel_status "${t}" 40 "step_${t}"
+  LC_ALL=C awk -v tid="${t}" 'BEGIN {
+    s = ""
+    for (i = 1; i <= 75; i++) { s = s "col\\" tid "\\tau_" i "\t" }
+    printf "%s\nline2|pipe\\end_%d\n", s, tid
+  }'
+  naoko_parallel_status "${t}" 100 "done_${t}"
+}
+
+akagi_suite_phase4_parallel() {
+  local wdir="$1" pcurl="${1}/prolific_curl.sh" ro_t="${1}/p4_ro_tmp"
+  local j_an="" j_po="" j_fl="" j_cp="" rc=0 e_j="" p_j1="" p_j6="" o_j1="" o_j8="" p620_1="" p620_4="" t=1
+  j_an="$(NAOKO_CPU_COUNT=8 NAOKO_CONTACT_EMAIL="" OPENALEX_API_KEY="" S2_API_KEY="" \
+    TAVILY_API_KEY="" EXA_API_KEY="" BRAVE_API_KEY="" OPENROUTER_API_KEY="" \
+    PERPLEXITY_API_KEY="" GEMINI_API_KEY="" OPENAI_API_KEY="" \
+    naoko_parallel_resolve_jobs "" "http" 5 0)"
+  j_po="$(NAOKO_CPU_COUNT=8 NAOKO_CONTACT_EMAIL="a@b.org" OPENALEX_API_KEY="" S2_API_KEY="" \
+    TAVILY_API_KEY="" EXA_API_KEY="" BRAVE_API_KEY="" OPENROUTER_API_KEY="sk-1" \
+    PERPLEXITY_API_KEY="" GEMINI_API_KEY="" OPENAI_API_KEY="" \
+    naoko_parallel_resolve_jobs "" "http" 5 1)"
+  j_fl="$(NAOKO_CPU_COUNT=16 NAOKO_CONTACT_EMAIL="a@b.org" EXA_API_KEY="ex-1" \
+    OPENROUTER_API_KEY="sk-1" naoko_parallel_resolve_jobs "" "http" 11 1)"
+  j_cp="$(NAOKO_CPU_COUNT=24 naoko_parallel_resolve_jobs "" "cpu" 20 0):$(NAOKO_CPU_COUNT=8 naoko_parallel_resolve_jobs "" "cpu" 3 0)"
+  akagi_assert_eq "Phase 4 J_default(C,K,R_prov) heuristic across anon/polite/LLM/CPU tiers" \
+    "${j_an}:${j_po}:${j_fl}:${j_cp}" "3:5:7:16:3"
+
+  rc=0; e_j="$(bash "${NAOKO_BIN}" "Alex Mercer" -j0 2>&1 >/dev/null)" || rc=$?
+  akagi_assert_eq "CLI -j0 / out-of-range -j exits 2 with [ERROR] (C4)" \
+    "${rc}:${e_j}" "2:[ERROR] Invalid -j: 0 (expected integer in [1..32])"
+  rc=0; bash "${NAOKO_BIN}" "Alex Mercer" -j 33 >/dev/null 2>&1 || rc=$?
+  akagi_assert_eq "CLI -j 33 above max cap exits 2 (C4)" "${rc}" "2"
+
+  naoko_parallel_reset
+  for t in 1 2 3 4 5 6; do _NP_TASK_WEIGHT[${t}]=$((t * 15)); _NP_TASK_LABEL[${t}]="T_${t}"; done
+  _NP_TASK_SERIAL[3]="scholar.google.com"
+  naoko_parallel_run_pool 1 6 akagi_p4_pool_worker 0 0 0
+  p_j1="${_NP_OUT[1]}|${_NP_OUT[3]}|${_NP_OUT[6]}"
+  naoko_parallel_run_pool 6 6 akagi_p4_pool_worker 0 0 0
+  p_j6="${_NP_OUT[1]}|${_NP_OUT[3]}|${_NP_OUT[6]}"
+  akagi_assert_eq "PIPE_BUF >2KiB backslash/pipe packetizer & LPT/serial pool -j1 == -j6" "${p_j6}" "${p_j1}"
+
+  mkdir -p "${ro_t}"; chmod 500 "${ro_t}"
+  o_j1="$(TMPDIR="${ro_t}" MOCK_LOG_DIR="${wdir}" NAOKO_CURL_BIN="${wdir}/mock_curl.sh" NAOKO_HTTP_MOCK_DNS_IP="104.18.12.34" \
+    NAOKO_HTTP_FAST_TEST=1 NAOKO_CURRENT_YEAR=2026 OPENROUTER_API_KEY="sk-test-token-777" NO_COLOR=1 \
+    bash "${NAOKO_BIN}" "Alex Mercer" --years 8 --mc-runs 200 --seed 77 -j1 -q)"
+  o_j8="$(TMPDIR="${ro_t}" MOCK_LOG_DIR="${wdir}" NAOKO_CURL_BIN="${wdir}/mock_curl.sh" NAOKO_HTTP_MOCK_DNS_IP="104.18.12.34" \
+    NAOKO_HTTP_FAST_TEST=1 NAOKO_CURRENT_YEAR=2026 OPENROUTER_API_KEY="sk-test-token-777" NO_COLOR=1 \
+    bash "${NAOKO_BIN}" "Alex Mercer" --years 8 --mc-runs 200 --seed 77 -j 8 -q)"
+  p620_1="$(TMPDIR="${ro_t}" MOCK_LOG_DIR="${wdir}" NAOKO_CURL_BIN="${pcurl}" NAOKO_HTTP_MOCK_DNS_IP="104.18.12.34" \
+    NAOKO_HTTP_FAST_TEST=1 NAOKO_CURRENT_YEAR=2026 NO_COLOR=1 \
+    bash "${NAOKO_BIN}" --openalex A620 --no-llm --years 8 --mc-runs 200 --seed 19 -j1 -q)"
+  p620_4="$(TMPDIR="${ro_t}" MOCK_LOG_DIR="${wdir}" NAOKO_CURL_BIN="${pcurl}" NAOKO_HTTP_MOCK_DNS_IP="104.18.12.34" \
+    NAOKO_HTTP_FAST_TEST=1 NAOKO_CURRENT_YEAR=2026 NO_COLOR=1 \
+    bash "${NAOKO_BIN}" --openalex A620 --no-llm --years 8 --mc-runs 200 --seed 19 -j4 -q)"
+  chmod 700 "${ro_t}"
+  akagi_assert_eq "E2E -j1 vs -j8 homonym+LLM & 4-page works fan-out byte-identical in 0500 TMPDIR" \
+    "$([[ "${o_j8}" == "${o_j1}" && "${p620_4}" == "${p620_1}" ]] && printf 'ok' || printf 'bad')" "ok"
+}
+
+akagi_suite_phase4_ui() {
+  local wdir="$1" esc="" tty_c="" tty_nc="" ntty="" asc="" q_out=""
+  esc="$(printf '\033')"
+  tty_c="$( ( LC_ALL="" LC_CTYPE="" LANG="en_US.UTF-8" NAOKO_UI_FORCE_TTY=1 NO_COLOR=""
+    naoko_ui_init 0
+    naoko_ui_phase "Searching graphs sk-secret-999"
+    naoko_ui_bottle_start 2 "Alex Mercer" "Elena Rostova"
+    naoko_ui_bottle_update 1 50 "OpenAlex p1/2"
+    naoko_ui_bottle_finish 1 ) 2>&1 )"
+  case "${tty_c}" in
+    *sk-secret-999*) akagi_fail "TTY bottle UI redacts secrets (S4)" "${tty_c}" ;;
+    *"${esc}[?25l"*"${esc}[1;34m==>"*"########################"*"100.0%"*"${esc}[?25h"*)
+      akagi_ok "TTY bottle UI renders color ==>, ### bar, 100.0% & cursor hide/restore" ;;
+    *) akagi_fail "TTY bottle UI color/cursor sequence mismatch" "${tty_c}" ;;
+  esac
+
+  tty_nc="$( ( LC_ALL="" LC_CTYPE="" LANG="en_US.UTF-8" NAOKO_UI_FORCE_TTY=1 NO_COLOR=1
+    naoko_ui_init 0; naoko_ui_phase "Plain Header"
+    naoko_ui_bottle_start 1 "Alex Mercer"; naoko_ui_bottle_finish 1 ) 2>&1 )"
+  case "${tty_nc}" in
+    *"${esc}[1;34m"*|*"${esc}[1;32m"*) akagi_fail "TTY NO_COLOR omits SGR color codes (C4)" "${tty_nc}" ;;
+    *"==> Plain Header"*"######################## 100.0%"*"${esc}[?25h"*)
+      akagi_ok "TTY NO_COLOR preserves ==> header, ### bar & cursor restore without SGR colors" ;;
+    *) akagi_fail "TTY NO_COLOR rendering mismatch" "${tty_nc}" ;;
+  esac
+
+  ntty="$(MOCK_LOG_DIR="${wdir}" NAOKO_CURL_BIN="${wdir}/mock_curl.sh" NAOKO_HTTP_MOCK_DNS_IP="104.18.12.34" \
+    NAOKO_HTTP_FAST_TEST=1 NAOKO_CURRENT_YEAR=2026 NO_COLOR="" \
+    bash "${NAOKO_BIN}" "Alex Mercer" --no-llm --years 8 --mc-runs 100 -j4 2>&1 >/dev/null || true)"
+  case "${ntty}" in
+    *"${esc}"*|*$'\r'*) akagi_fail "non-TTY stderr omits ANSI escapes & CR" "${ntty}" ;;
+    *"==> Searching bibliometric graphs"*'==> Pouring candidate works'*'==> Running seeded Q-Monte Carlo'*'100.0% [MC: done]'*)
+      akagi_ok "non-TTY stderr emits deterministic ==> phase headers & 100.0% bottle lines" ;;
+    *) akagi_fail "non-TTY stderr bottle output mismatch" "${ntty}" ;;
+  esac
+
+  asc="$( ( LC_ALL=C NAOKO_UI_ASCII_ONLY=1; naoko_ui_init 0; naoko_ui_bottle_start 1 "Paul Dirac"; naoko_ui_bottle_finish 1 ) 2>&1 )"
+  q_out="$( ( NAOKO_UI_FORCE_TTY=1; naoko_ui_init 1; naoko_ui_phase "Silent"; naoko_ui_bottle_start 1 "Dirac"; naoko_ui_bottle_finish 1 ) 2>&1 )"
+  akagi_assert_eq "non-UTF-8 ASCII [OK] fallback & -q complete silence" \
+    "$(case "${asc}" in *"[OK] Paul Dirac"*) printf 'ok' ;; *) printf 'bad' ;; esac):${q_out}" "ok:"
+}
+
 akagi_assert_safe_wdir() {
   local d="${1:-}"
   [[ -n "${d}" && "${d}" == "${_AKAGI_TMP}" && "${d}" != "/" && "${d}" != "${REPO_ROOT}" ]] || exit 1
@@ -1632,6 +1743,8 @@ akagi_main() {
   akagi_run_suite "phase25_hardening" akagi_suite_phase25_hardening "${_AKAGI_TMP}"
   akagi_run_suite "phase3_pure_ram" akagi_suite_phase3_pure_ram "${_AKAGI_TMP}"
   akagi_run_suite "phase3_kernels" akagi_suite_phase3_kernels "${_AKAGI_TMP}"
+  akagi_run_suite "phase4_parallel" akagi_suite_phase4_parallel "${_AKAGI_TMP}"
+  akagi_run_suite "phase4_ui" akagi_suite_phase4_ui "${_AKAGI_TMP}"
 
   printf '1..%d\n' "${_AKAGI_TOTAL}"
   printf '# SUMMARY: total=%d pass=%d fail=%d skip=%d\n' \
