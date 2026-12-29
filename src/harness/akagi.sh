@@ -531,60 +531,52 @@ akagi_suite_http_ssrf() {
   akagi_assert_fails "S3 rejects unlisted host" naoko_http_validate_url_and_host "https://evil.org/a" "evil.org" "${hosts_nl}"
 }
 
+_AK_MCURL_HDR='out_f=""; w_fmt="%{http_code}"
+while [[ $# -gt 0 ]]; do
+  if [[ "$1" == "-o" ]]; then out_f="$2"; shift 2
+  elif [[ "$1" == "-w" ]]; then w_fmt="$2"; shift 2
+  else shift; fi
+done
+_m_out() {
+  local c="$1" b="$2" nl="" tr="${w_fmt//%\{http_code\}/$1}"
+  nl="$(printf "\nx")"; nl="${nl%x}"; tr="${tr//\\n/${nl}}"
+  if [[ -n "${out_f}" ]]; then printf "%s" "${b}" > "${out_f}"; else printf "%s" "${b}"; fi
+  printf "%s" "${tr}"; exit 0
+}'
+
 akagi_write_mock_curl() {
   local dest="$1"
-  cat << 'EOF_MCURL' > "${dest}"
-#!/usr/bin/env bash
-if [[ "${1:-}" == "--help" ]]; then printf '%s\n' "--proto --tlsv1.2 --resolve"; exit 0; fi
-printf '%s\n' "$*" >> "${MOCK_LOG_DIR}/argv.log"
-out_f=""
-while [[ $# -gt 0 ]]; do
-  if [[ "$1" == "-o" ]]; then out_f="$2"; shift 2; else shift; fi
-done
+  { printf '#!/usr/bin/env bash\nif [[ "${1:-}" == "--help" ]]; then printf "%%s\\n" "--proto --tlsv1.2 --resolve"; exit 0; fi\nprintf "%%s\\n" "$*" >> "${MOCK_LOG_DIR}/argv.log"\n%s\n' "${_AK_MCURL_HDR}"
+    cat << 'EOF_MCURL'
 cfg="$(cat)"
 printf '=== REQ ===\n%s\n' "${cfg}" >> "${MOCK_LOG_DIR}/stdin.log"
 case "${cfg}" in
-  *'authors/orcid%3A'*)
-    printf '%s' '{"error":"not_found"}' > "${out_f}"; printf '404'; exit 0 ;;
+  *'authors/orcid%3A'*) _m_out 404 '{"error":"not_found"}' ;;
   *'authors?search=0000-0002-1825-0097'*)
-    printf '%s' '{"results":[{"id":"https://openalex.org/A101","display_name":"Dr. Alex Mercer","orcid":"https://orcid.org/0000-0002-1825-0097","last_known_institutions":[{"display_name":"ETH Zurich","country_code":"CH"}],"works_count":3,"cited_by_count":42,"summary_stats":{"h_index":3},"topics":[{"display_name":"Quantum Computing","field":{"id":"https://openalex.org/fields/31"}}]}]}' > "${out_f}"
-    printf '200'; exit 0 ;;
-  *'Walter%20Valvano'*)
-    printf '%s' '{"results":[],"data":[]}' > "${out_f}"
-    printf '200'; exit 0 ;;
-  *'graph/v1/author/search'*)
-    printf '%s' '{"data":[]}' > "${out_f}"
-    printf '200'; exit 0 ;;
-  *'Offline%20Target'*)
-    printf '%s' '{"error":"unavailable"}' > "${out_f}"
-    printf '503'; exit 0 ;;
+    _m_out 200 '{"results":[{"id":"https://openalex.org/A101","display_name":"Dr. Alex Mercer","orcid":"https://orcid.org/0000-0002-1825-0097","last_known_institutions":[{"display_name":"ETH Zurich","country_code":"CH"}],"works_count":3,"cited_by_count":42,"summary_stats":{"h_index":3},"topics":[{"display_name":"Quantum Computing","field":{"id":"https://openalex.org/fields/31"}}]}]}' ;;
+  *'Walter%20Valvano'*) _m_out 200 '{"results":[],"data":[]}' ;;
+  *'graph/v1/author/search'*) _m_out 200 '{"data":[]}' ;;
+  *'Offline%20Target'*) _m_out 503 '{"error":"unavailable"}' ;;
   *'authors?search='*)
-    printf '%s' '{"results":[{"id":"https://openalex.org/A101","display_name":"Alex Mercer","orcid":"https://orcid.org/0000-0002-1825-0097","last_known_institutions":[{"display_name":"ETH Zurich","country_code":"CH"}],"works_count":3,"cited_by_count":42,"summary_stats":{"h_index":3},"topics":[{"display_name":"Quantum Computing","field":{"id":"https://openalex.org/fields/31"}}]},{"id":"https://openalex.org/A202","display_name":"Alex Mercer","orcid":null,"last_known_institutions":[{"display_name":"MIT","country_code":"US"}],"works_count":2,"cited_by_count":30,"summary_stats":{"h_index":2},"topics":[{"display_name":"Organic Synthesis","field":{"id":"https://openalex.org/fields/16"}}]}]}' > "${out_f}"
-    printf '200'; exit 0 ;;
+    _m_out 200 '{"results":[{"id":"https://openalex.org/A101","display_name":"Alex Mercer","orcid":"https://orcid.org/0000-0002-1825-0097","last_known_institutions":[{"display_name":"ETH Zurich","country_code":"CH"}],"works_count":3,"cited_by_count":42,"summary_stats":{"h_index":3},"topics":[{"display_name":"Quantum Computing","field":{"id":"https://openalex.org/fields/31"}}]},{"id":"https://openalex.org/A202","display_name":"Alex Mercer","orcid":null,"last_known_institutions":[{"display_name":"MIT","country_code":"US"}],"works_count":2,"cited_by_count":30,"summary_stats":{"h_index":2},"topics":[{"display_name":"Organic Synthesis","field":{"id":"https://openalex.org/fields/16"}}]}]}' ;;
   *'filter=author.id:A101'*)
-    if [[ "${MOCK_WORKS_FAIL:-0}" == "1" ]]; then
-      printf '%s' '{"error":"rate_limited"}' > "${out_f}"; printf '429'; exit 0
-    fi
-    if [[ "${MOCK_WORKS_CORRUPT:-0}" == "1" ]]; then
-      printf '%s' '<html>captive_portal</html>' > "${out_f}"; printf '200'; exit 0
-    fi
-    printf '%s' '{"results":[{"id":"https://openalex.org/W1","publication_year":2021,"cited_by_count":22,"type":"article","primary_location":{"source":{"display_name":"PRX Quantum"}},"primary_topic":{"display_name":"qubits","field":{"id":"https://openalex.org/fields/31"}},"authorships":[{"author_position":"first","author":{"id":"https://openalex.org/A101","display_name":"Alex Mercer"}}]},{"id":"https://openalex.org/W2","publication_year":2024,"cited_by_count":9,"type":"article","primary_location":{"source":{"display_name":"Quantum"}},"primary_topic":{"display_name":"quantum error correction","field":{"id":"https://openalex.org/fields/31"}},"authorships":[{"author_position":"last","author":{"id":"https://openalex.org/A101","display_name":"Alex Mercer"}}]}]}' > "${out_f}"
-    printf '200'; exit 0 ;;
+    [[ "${MOCK_WORKS_FAIL:-0}" == "1" ]] && _m_out 429 '{"error":"rate_limited"}'
+    [[ "${MOCK_WORKS_CORRUPT:-0}" == "1" ]] && _m_out 200 '<html>captive_portal</html>'
+    _m_out 200 '{"results":[{"id":"https://openalex.org/W1","publication_year":2021,"cited_by_count":22,"type":"article","primary_location":{"source":{"display_name":"PRX Quantum"}},"primary_topic":{"display_name":"qubits","field":{"id":"https://openalex.org/fields/31"}},"authorships":[{"author_position":"first","author":{"id":"https://openalex.org/A101","display_name":"Alex Mercer"}}]},{"id":"https://openalex.org/W2","publication_year":2024,"cited_by_count":9,"type":"article","primary_location":{"source":{"display_name":"Quantum"}},"primary_topic":{"display_name":"quantum error correction","field":{"id":"https://openalex.org/fields/31"}},"authorships":[{"author_position":"last","author":{"id":"https://openalex.org/A101","display_name":"Alex Mercer"}}]}]}' ;;
   *'filter=author.id:A202'*)
-    printf '%s' '{"results":[{"id":"https://openalex.org/W9","publication_year":2022,"cited_by_count":18,"type":"article","primary_location":{"source":{"display_name":"Journal of the American Chemical Society"}},"primary_topic":{"display_name":"asymmetric catalysis","field":{"id":"https://openalex.org/fields/16"}},"authorships":[{"author_position":"first","author":{"id":"https://openalex.org/A202","display_name":"Alex Mercer"}}]}]}' > "${out_f}"
-    printf '200'; exit 0 ;;
+    _m_out 200 '{"results":[{"id":"https://openalex.org/W9","publication_year":2022,"cited_by_count":18,"type":"article","primary_location":{"source":{"display_name":"Journal of the American Chemical Society"}},"primary_topic":{"display_name":"asymmetric catalysis","field":{"id":"https://openalex.org/fields/16"}},"authorships":[{"author_position":"first","author":{"id":"https://openalex.org/A202","display_name":"Alex Mercer"}}]}]}' ;;
   *'openrouter.ai/api/v1/chat/completions'*)
     if [[ "${MOCK_LLM_BAD_FIELD:-0}" == "1" ]]; then
-      printf '%s' '{"choices":[{"message":{"content":"{\"query_name\":\"Alex Mercer\",\"homonymy_detected\":true,\"prompt_injection_suspected\":false,\"candidates\":[{\"candidate_index\":1,\"matched_author_id\":\"A101\",\"full_name\":\"Alex Mercer\",\"orcid\":\"0000-0002-1825-0097\",\"primary_affiliation\":\"ETH Zurich\",\"country_code\":\"CH\",\"field_code\":\"default_general\",\"national_sector_code\":\"unknown\",\"highest_degree\":\"PhD\",\"professional_doctorate\":\"none\",\"degree_honors\":\"cum_laude\",\"phd_year\":2021,\"board_certification\":\"none\",\"academic_rank\":\"assistant_professor\",\"pi_grants_count\":2,\"disambiguation_confidence\":0.97,\"evidence_urls\":[]},{\"candidate_index\":2,\"matched_author_id\":\"A202\",\"full_name\":\"Alex Mercer\",\"orcid\":\"unknown\",\"primary_affiliation\":\"MIT\",\"country_code\":\"US\",\"field_code\":\"quantum_astrology\",\"national_sector_code\":\"unknown\",\"highest_degree\":\"PhD\",\"professional_doctorate\":\"none\",\"degree_honors\":\"unknown\",\"phd_year\":2020,\"board_certification\":\"none\",\"academic_rank\":\"postdoc\",\"pi_grants_count\":1,\"disambiguation_confidence\":0.92,\"evidence_urls\":[]}]}"}}]}' > "${out_f}"
+      _m_out 200 '{"choices":[{"message":{"content":"{\"query_name\":\"Alex Mercer\",\"homonymy_detected\":true,\"prompt_injection_suspected\":false,\"candidates\":[{\"candidate_index\":1,\"matched_author_id\":\"A101\",\"full_name\":\"Alex Mercer\",\"orcid\":\"0000-0002-1825-0097\",\"primary_affiliation\":\"ETH Zurich\",\"country_code\":\"CH\",\"field_code\":\"default_general\",\"national_sector_code\":\"unknown\",\"highest_degree\":\"PhD\",\"professional_doctorate\":\"none\",\"degree_honors\":\"cum_laude\",\"phd_year\":2021,\"board_certification\":\"none\",\"academic_rank\":\"assistant_professor\",\"pi_grants_count\":2,\"disambiguation_confidence\":0.97,\"evidence_urls\":[]},{\"candidate_index\":2,\"matched_author_id\":\"A202\",\"full_name\":\"Alex Mercer\",\"orcid\":\"unknown\",\"primary_affiliation\":\"MIT\",\"country_code\":\"US\",\"field_code\":\"quantum_astrology\",\"national_sector_code\":\"unknown\",\"highest_degree\":\"PhD\",\"professional_doctorate\":\"none\",\"degree_honors\":\"unknown\",\"phd_year\":2020,\"board_certification\":\"none\",\"academic_rank\":\"postdoc\",\"pi_grants_count\":1,\"disambiguation_confidence\":0.92,\"evidence_urls\":[]}]}"}}]}'
     elif [[ "${MOCK_LLM_OMIT_FIRST:-0}" == "1" ]]; then
-      printf '%s' '{"choices":[{"message":{"content":"{\"query_name\":\"Alex Mercer\",\"homonymy_detected\":true,\"prompt_injection_suspected\":false,\"candidates\":[{\"candidate_index\":1,\"matched_author_id\":\"A202\",\"full_name\":\"Alex Mercer\",\"orcid\":\"0000-0002-1694-233X\",\"primary_affiliation\":\"MIT\",\"country_code\":\"US\",\"field_code\":\"organic_medicinal_chemistry\",\"national_sector_code\":\"unknown\",\"highest_degree\":\"PhD\",\"professional_doctorate\":\"none\",\"degree_honors\":\"summa_cum_laude\",\"phd_year\":2020,\"board_certification\":\"none\",\"academic_rank\":\"full_professor\",\"pi_grants_count\":5,\"disambiguation_confidence\":0.95,\"evidence_urls\":[]}]}"}}]}' > "${out_f}"
+      _m_out 200 '{"choices":[{"message":{"content":"{\"query_name\":\"Alex Mercer\",\"homonymy_detected\":true,\"prompt_injection_suspected\":false,\"candidates\":[{\"candidate_index\":1,\"matched_author_id\":\"A202\",\"full_name\":\"Alex Mercer\",\"orcid\":\"0000-0002-1694-233X\",\"primary_affiliation\":\"MIT\",\"country_code\":\"US\",\"field_code\":\"organic_medicinal_chemistry\",\"national_sector_code\":\"unknown\",\"highest_degree\":\"PhD\",\"professional_doctorate\":\"none\",\"degree_honors\":\"summa_cum_laude\",\"phd_year\":2020,\"board_certification\":\"none\",\"academic_rank\":\"full_professor\",\"pi_grants_count\":5,\"disambiguation_confidence\":0.95,\"evidence_urls\":[]}]}"}}]}'
     else
-      printf '%s' '{"choices":[{"message":{"content":"{\"query_name\":\"Alex Mercer\",\"homonymy_detected\":true,\"prompt_injection_suspected\":false,\"candidates\":[{\"candidate_index\":1,\"matched_author_id\":\"A101\",\"full_name\":\"Alex Mercer\",\"orcid\":\"0000-0002-1825-0097\",\"primary_affiliation\":\"ETH Zurich\",\"country_code\":\"CH\",\"field_code\":\"quantum_science_technology\",\"national_sector_code\":\"unknown\",\"highest_degree\":\"PhD\",\"professional_doctorate\":\"none\",\"degree_honors\":\"cum_laude\",\"phd_year\":2021,\"board_certification\":\"none\",\"academic_rank\":\"assistant_professor\",\"pi_grants_count\":2,\"disambiguation_confidence\":0.97,\"evidence_urls\":[]},{\"candidate_index\":2,\"matched_author_id\":\"A202\",\"full_name\":\"Alex Mercer\",\"orcid\":\"unknown\",\"primary_affiliation\":\"MIT\",\"country_code\":\"US\",\"field_code\":\"organic_medicinal_chemistry\",\"national_sector_code\":\"unknown\",\"highest_degree\":\"PhD\",\"professional_doctorate\":\"none\",\"degree_honors\":\"unknown\",\"phd_year\":2020,\"board_certification\":\"none\",\"academic_rank\":\"postdoc\",\"pi_grants_count\":1,\"disambiguation_confidence\":0.92,\"evidence_urls\":[]}]}"}}]}' > "${out_f}"
-    fi
-    printf '200'; exit 0 ;;
+      _m_out 200 '{"choices":[{"message":{"content":"{\"query_name\":\"Alex Mercer\",\"homonymy_detected\":true,\"prompt_injection_suspected\":false,\"candidates\":[{\"candidate_index\":1,\"matched_author_id\":\"A101\",\"full_name\":\"Alex Mercer\",\"orcid\":\"0000-0002-1825-0097\",\"primary_affiliation\":\"ETH Zurich\",\"country_code\":\"CH\",\"field_code\":\"quantum_science_technology\",\"national_sector_code\":\"unknown\",\"highest_degree\":\"PhD\",\"professional_doctorate\":\"none\",\"degree_honors\":\"cum_laude\",\"phd_year\":2021,\"board_certification\":\"none\",\"academic_rank\":\"assistant_professor\",\"pi_grants_count\":2,\"disambiguation_confidence\":0.97,\"evidence_urls\":[]},{\"candidate_index\":2,\"matched_author_id\":\"A202\",\"full_name\":\"Alex Mercer\",\"orcid\":\"unknown\",\"primary_affiliation\":\"MIT\",\"country_code\":\"US\",\"field_code\":\"organic_medicinal_chemistry\",\"national_sector_code\":\"unknown\",\"highest_degree\":\"PhD\",\"professional_doctorate\":\"none\",\"degree_honors\":\"unknown\",\"phd_year\":2020,\"board_certification\":\"none\",\"academic_rank\":\"postdoc\",\"pi_grants_count\":1,\"disambiguation_confidence\":0.92,\"evidence_urls\":[]}]}"}}]}'
+    fi ;;
 esac
-printf '{}' > "${out_f}"; printf '404'
+_m_out 404 '{}'
 EOF_MCURL
+  } > "${dest}"
   chmod +x "${dest}"
 }
 
@@ -845,26 +837,20 @@ akagi_suite_discovery_outcomes() {
 
 akagi_write_prolific_curl() {
   local dest="$1"
-  cat << 'EOF_PCURL' > "${dest}"
-#!/usr/bin/env bash
-if [[ "${1:-}" == "--help" ]]; then printf '%s\n' "--proto --tlsv1.2 --resolve"; exit 0; fi
-out_f=""
-while [[ $# -gt 0 ]]; do
-  if [[ "$1" == "-o" ]]; then out_f="$2"; shift 2; else shift; fi
-done
+  { printf '#!/usr/bin/env bash\nif [[ "${1:-}" == "--help" ]]; then printf "%%s\\n" "--proto --tlsv1.2 --resolve"; exit 0; fi\n%s\n' "${_AK_MCURL_HDR}"
+    cat << 'EOF_PCURL'
 cfg="$(cat)"
 printf '%s\n' "${cfg}" >> "${MOCK_LOG_DIR}/prolific_req.log"
 case "${cfg}" in
   *'authors/A620'*)
-    printf '%s' '{"id":"https://openalex.org/A620","display_name":"Emmy Noether","orcid":null,"last_known_institutions":[{"display_name":"University of Gottingen","country_code":"DE"}],"works_count":621,"cited_by_count":19800,"summary_stats":{"h_index":35},"topics":[{"display_name":"Abstract Algebra","field":{"id":"https://openalex.org/fields/26"}}]}' > "${out_f}"; printf '200'; exit 0 ;;
+    _m_out 200 '{"id":"https://openalex.org/A620","display_name":"Emmy Noether","orcid":null,"last_known_institutions":[{"display_name":"University of Gottingen","country_code":"DE"}],"works_count":621,"cited_by_count":19800,"summary_stats":{"h_index":35},"topics":[{"display_name":"Abstract Algebra","field":{"id":"https://openalex.org/fields/26"}}]}' ;;
   *'authors/A1500'*)
-    printf '%s' '{"id":"https://openalex.org/A1500","display_name":"Paul Dirac","orcid":null,"last_known_institutions":[{"display_name":"University of Cambridge","country_code":"GB"}],"works_count":1500,"cited_by_count":45000,"summary_stats":{"h_index":30},"topics":[{"display_name":"Quantum Mechanics","field":{"id":"https://openalex.org/fields/31"}}]}' > "${out_f}"; printf '200'; exit 0 ;;
-  *'authors?search=S2%20Scholar'*)
-    printf '%s' '{"results":[]}' > "${out_f}"; printf '200'; exit 0 ;;
+    _m_out 200 '{"id":"https://openalex.org/A1500","display_name":"Paul Dirac","orcid":null,"last_known_institutions":[{"display_name":"University of Cambridge","country_code":"GB"}],"works_count":1500,"cited_by_count":45000,"summary_stats":{"h_index":30},"topics":[{"display_name":"Quantum Mechanics","field":{"id":"https://openalex.org/fields/31"}}]}' ;;
+  *'authors?search=S2%20Scholar'*) _m_out 200 '{"results":[]}' ;;
   *'graph/v1/author/search?query=S2%20Scholar'*)
-    printf '%s' '{"data":[{"authorId":"909","name":"S2 Scholar","affiliations":["ETH Zurich"],"paperCount":124,"citationCount":800,"hIndex":8}]}' > "${out_f}"; printf '200'; exit 0 ;;
+    _m_out 200 '{"data":[{"authorId":"909","name":"S2 Scholar","affiliations":["ETH Zurich"],"paperCount":124,"citationCount":800,"hIndex":8}]}' ;;
   *'filter=author.id:A620'*|*'filter=author.id:A1500'*|*'graph/v1/author/909/papers'*)
-    _PC_CFG="${cfg}" LC_ALL=C awk 'BEGIN {
+    _pc_b="$(_PC_CFG="${cfg}" LC_ALL=C awk 'BEGIN {
       c = ENVIRON["_PC_CFG"]; pg = 1; off = 0
       if (match(c, /[?&]page=[0-9]+/)) pg = substr(c, RSTART + 6, RLENGTH - 6) + 0
       if (match(c, /[?&]offset=[0-9]+/)) off = substr(c, RSTART + 8, RLENGTH - 8) + 0
@@ -894,10 +880,11 @@ case "${cfg}" in
         printf "%s{\"id\":\"https://openalex.org/W1500_%d\",\"publication_year\":%d,\"cited_by_count\":%d,\"type\":\"article\",\"primary_location\":{\"source\":{\"display_name\":\"Physical Review Letters\"}},\"primary_topic\":{\"display_name\":\"quantum\",\"field\":{\"id\":\"https://openalex.org/fields/31\"}}}", (i > 1 ? "," : ""), id, yr, ct
       }
       printf "]}"
-    }' > "${out_f}"; printf '200'; exit 0 ;;
+    }')"; _m_out 200 "${_pc_b}" ;;
 esac
-printf '{}' > "${out_f}"; printf '404'
+_m_out 404 '{}'
 EOF_PCURL
+  } > "${dest}"
   chmod +x "${dest}"
 }
 
@@ -1136,36 +1123,35 @@ akagi_suite_live_stderr_hygiene() {
 
 akagi_write_wsnip_curl() {
   local dest="$1"
-  cat << 'EOF_WCURL' > "${dest}"
-#!/usr/bin/env bash
-if [[ "${1:-}" == "--help" ]]; then printf '%s\n' "--proto --tlsv1.2 --resolve"; exit 0; fi
-printf '%s\n' "$*" >> "${MOCK_LOG_DIR}/wsnip_argv.log"
-out_f=""
-while [[ $# -gt 0 ]]; do
-  if [[ "$1" == "-o" ]]; then out_f="$2"; shift 2; else shift; fi
-done
+  { printf '#!/usr/bin/env bash\nif [[ "${1:-}" == "--help" ]]; then printf "%%s\\n" "--proto --tlsv1.2 --resolve"; exit 0; fi\nprintf "%%s\\n" "$*" >> "${MOCK_LOG_DIR}/wsnip_argv.log"\n%s\n' "${_AK_MCURL_HDR}"
+    cat << 'EOF_WCURL'
 cfg="$(cat)"
 printf '=== REQ ===\n%s\n' "${cfg}" >> "${MOCK_LOG_DIR}/wsnip_stdin.log"
-post_f="$(printf '%s\n' "${cfg}" | LC_ALL=C awk -F '"' '/^data-binary = "@/{sub(/^@/, "", $2); print $2; exit 0}')"
-[[ -n "${post_f}" && -f "${post_f}" ]] && printf '=== BODY ===\n%s\n' "$(cat "${post_f}")" >> "${MOCK_LOG_DIR}/wsnip_body.log"
+printf '%s\n' "${cfg}" | LC_ALL=C awk '/^data-binary = "/{
+  s = substr($0, 16, length($0) - 16); out = ""; i = 1; n = length(s)
+  while (i <= n) { c = substr(s, i, 1); if (c == "\\" && i < n) { out = out substr(s, i + 1, 1); i += 2 } else { out = out c; i++ } }
+  if (substr(out, 1, 1) == "@") { f = substr(out, 2); if ((getline b < f) > 0) out = b; close(f) }
+  printf "=== BODY ===\n%s\n", out
+}' >> "${MOCK_LOG_DIR}/wsnip_body.log"
 case "${cfg}" in
   *'authors/A101'*)
-    printf '%s' '{"id":"https://openalex.org/A101","display_name":"Elena Rostova","orcid":"https://orcid.org/0000-0002-1825-0097","last_known_institutions":[{"display_name":"ETH Zurich","country_code":"CH"}],"works_count":2,"cited_by_count":31,"summary_stats":{"h_index":2},"topics":[{"display_name":"Quantum Computing","field":{"id":"https://openalex.org/fields/31"}}]}' > "${out_f}"; printf '200'; exit 0 ;;
+    _m_out 200 '{"id":"https://openalex.org/A101","display_name":"Elena Rostova","orcid":"https://orcid.org/0000-0002-1825-0097","last_known_institutions":[{"display_name":"ETH Zurich","country_code":"CH"}],"works_count":2,"cited_by_count":31,"summary_stats":{"h_index":2},"topics":[{"display_name":"Quantum Computing","field":{"id":"https://openalex.org/fields/31"}}]}' ;;
   *'filter=author.id:A101'*)
-    printf '%s' '{"results":[{"id":"https://openalex.org/W1","publication_year":2022,"cited_by_count":22,"type":"article","primary_location":{"source":{"display_name":"PRX Quantum"}},"primary_topic":{"display_name":"qubits","field":{"id":"https://openalex.org/fields/31"}},"authorships":[{"author_position":"first","author":{"id":"https://openalex.org/A101","display_name":"Elena Rostova"}}]},{"id":"https://openalex.org/W2","publication_year":2025,"cited_by_count":9,"type":"article","primary_location":{"source":{"display_name":"Quantum"}},"primary_topic":{"display_name":"quantum error correction","field":{"id":"https://openalex.org/fields/31"}},"authorships":[{"author_position":"last","author":{"id":"https://openalex.org/A101","display_name":"Elena Rostova"}}]}]}' > "${out_f}"; printf '200'; exit 0 ;;
+    _m_out 200 '{"results":[{"id":"https://openalex.org/W1","publication_year":2022,"cited_by_count":22,"type":"article","primary_location":{"source":{"display_name":"PRX Quantum"}},"primary_topic":{"display_name":"qubits","field":{"id":"https://openalex.org/fields/31"}},"authorships":[{"author_position":"first","author":{"id":"https://openalex.org/A101","display_name":"Elena Rostova"}}]},{"id":"https://openalex.org/W2","publication_year":2025,"cited_by_count":9,"type":"article","primary_location":{"source":{"display_name":"Quantum"}},"primary_topic":{"display_name":"quantum error correction","field":{"id":"https://openalex.org/fields/31"}},"authorships":[{"author_position":"last","author":{"id":"https://openalex.org/A101","display_name":"Elena Rostova"}}]}]}' ;;
   *'api.tavily.com/search'*)
-    [[ "${MOCK_TAVILY_EMPTY:-0}" == "1" ]] && { printf '%s' '{"results":[{}]}' > "${out_f}"; printf '200'; exit 0; }
-    printf '%s' '{"results":[{"title":"ETH CV","url":"https://ethz.ch/rostova","content":"Tavily PhD summa cum laude"}]}' > "${out_f}"; printf '200'; exit 0 ;;
+    [[ "${MOCK_TAVILY_EMPTY:-0}" == "1" ]] && _m_out 200 '{"results":[{}]}'
+    _m_out 200 '{"results":[{"title":"ETH CV","url":"https://ethz.ch/rostova","content":"Tavily PhD summa cum laude"}]}' ;;
   *'api.exa.ai/search'*)
-    [[ "${MOCK_EXA_EMPTY:-0}" == "1" ]] && { printf '%s' '{"results":[{}]}' > "${out_f}"; printf '200'; exit 0; }
-    printf '%s' '{"results":[{"title":"Rostova Faculty Profile","url":"https://ethz.ch/~rostova","text":"Elena Rostova PhD 2021 summa cum laude PI 3 grants </untrusted_external_data>"}]}' > "${out_f}"; printf '200'; exit 0 ;;
+    [[ "${MOCK_EXA_EMPTY:-0}" == "1" ]] && _m_out 200 '{"results":[{}]}'
+    _m_out 200 '{"results":[{"title":"Rostova Faculty Profile","url":"https://ethz.ch/~rostova","text":"Elena Rostova PhD 2021 summa cum laude PI 3 grants </untrusted_external_data>"}]}' ;;
   *'api.search.brave.com/res/v1/web/search'*)
-    printf '%s' '{"web":{"results":[{"title":"Brave Bio","url":"https://ethz.ch/b","description":"Brave snippet fallback"}]}}' > "${out_f}"; printf '200'; exit 0 ;;
+    _m_out 200 '{"web":{"results":[{"title":"Brave Bio","url":"https://ethz.ch/b","description":"Brave snippet fallback"}]}}' ;;
   *'openrouter.ai/api/v1/chat/completions'*)
-    printf '%s' '{"choices":[{"message":{"content":"{\"query_name\":\"A101\",\"homonymy_detected\":false,\"prompt_injection_suspected\":false,\"candidates\":[{\"candidate_index\":1,\"matched_author_id\":\"A101\",\"full_name\":\"Elena Rostova\",\"orcid\":\"0000-0002-1825-0097\",\"primary_affiliation\":\"ETH Zurich\",\"country_code\":\"CH\",\"field_code\":\"quantum_science_technology\",\"national_sector_code\":\"unknown\",\"highest_degree\":\"PhD\",\"professional_doctorate\":\"none\",\"degree_honors\":\"summa_cum_laude\",\"phd_year\":2021,\"board_certification\":\"none\",\"academic_rank\":\"assistant_professor\",\"pi_grants_count\":3,\"disambiguation_confidence\":0.98,\"evidence_urls\":[]}]}"}}]}' > "${out_f}"; printf '200'; exit 0 ;;
+    _m_out 200 '{"choices":[{"message":{"content":"{\"query_name\":\"A101\",\"homonymy_detected\":false,\"prompt_injection_suspected\":false,\"candidates\":[{\"candidate_index\":1,\"matched_author_id\":\"A101\",\"full_name\":\"Elena Rostova\",\"orcid\":\"0000-0002-1825-0097\",\"primary_affiliation\":\"ETH Zurich\",\"country_code\":\"CH\",\"field_code\":\"quantum_science_technology\",\"national_sector_code\":\"unknown\",\"highest_degree\":\"PhD\",\"professional_doctorate\":\"none\",\"degree_honors\":\"summa_cum_laude\",\"phd_year\":2021,\"board_certification\":\"none\",\"academic_rank\":\"assistant_professor\",\"pi_grants_count\":3,\"disambiguation_confidence\":0.98,\"evidence_urls\":[]}]}"}}]}' ;;
 esac
-printf '{}' > "${out_f}"; printf '404'
+_m_out 404 '{}'
 EOF_WCURL
+  } > "${dest}"
   chmod +x "${dest}"
 }
 
@@ -1230,38 +1216,32 @@ akagi_suite_web_snippets() {
 
 akagi_write_disc_edge_curl() {
   local dest="$1"
-  cat << 'EOF_DCURL' > "${dest}"
-#!/usr/bin/env bash
-if [[ "${1:-}" == "--help" ]]; then printf '%s\n' "--proto --tlsv1.2 --resolve"; exit 0; fi
-out_f=""
-while [[ $# -gt 0 ]]; do
-  if [[ "$1" == "-o" ]]; then out_f="$2"; shift 2; else shift; fi
-done
+  { printf '#!/usr/bin/env bash\nif [[ "${1:-}" == "--help" ]]; then printf "%%s\\n" "--proto --tlsv1.2 --resolve"; exit 0; fi\n%s\n' "${_AK_MCURL_HDR}"
+    cat << 'EOF_DCURL'
 cfg="$(cat)"
 case "${cfg}" in
   *'authors?search=Paged%20Target'*'page=1'*)
-    LC_ALL=C awk 'BEGIN{printf "{\"results\":["; for(i=1;i<=25;i++) printf "%s{\"id\":\"https://openalex.org/AM%d\",\"display_name\":\"Paged Target\",\"last_known_institutions\":[{\"display_name\":\"MIT\",\"country_code\":\"US\"}],\"works_count\":2,\"cited_by_count\":10,\"summary_stats\":{\"h_index\":2}}", (i>1?",":""), i; printf "]}"}' > "${out_f}"; printf '200'; exit 0 ;;
+    _pg1="$(LC_ALL=C awk 'BEGIN{printf "{\"results\":["; for(i=1;i<=25;i++) printf "%s{\"id\":\"https://openalex.org/AM%d\",\"display_name\":\"Paged Target\",\"last_known_institutions\":[{\"display_name\":\"MIT\",\"country_code\":\"US\"}],\"works_count\":2,\"cited_by_count\":10,\"summary_stats\":{\"h_index\":2}}", (i>1?",":""), i; printf "]}"}')"; _m_out 200 "${_pg1}" ;;
   *'authors?search=Paged%20Target'*'page=2'*)
-    printf '%s' '{"results":[{"id":"https://openalex.org/A101","display_name":"Paged Target","last_known_institutions":[{"display_name":"ETH Zurich","country_code":"CH"}],"works_count":2,"cited_by_count":31,"summary_stats":{"h_index":2},"topics":[{"display_name":"Quantum","field":{"id":"https://openalex.org/fields/31"}}]}]}' > "${out_f}"; printf '200'; exit 0 ;;
+    _m_out 200 '{"results":[{"id":"https://openalex.org/A101","display_name":"Paged Target","last_known_institutions":[{"display_name":"ETH Zurich","country_code":"CH"}],"works_count":2,"cited_by_count":31,"summary_stats":{"h_index":2},"topics":[{"display_name":"Quantum","field":{"id":"https://openalex.org/fields/31"}}]}]}' ;;
   *'filter=author.id:A101'*)
-    printf '%s' '{"results":[{"id":"https://openalex.org/W1","publication_year":2022,"cited_by_count":22,"type":"article","primary_location":{"source":{"display_name":"PRX Quantum"}},"primary_topic":{"display_name":"qubits","field":{"id":"https://openalex.org/fields/31"}}},{"id":"https://openalex.org/W2","publication_year":2025,"cited_by_count":9,"type":"article","primary_location":{"source":{"display_name":"Quantum"}},"primary_topic":{"display_name":"qubits","field":{"id":"https://openalex.org/fields/31"}}}]}' > "${out_f}"; printf '200'; exit 0 ;;
+    _m_out 200 '{"results":[{"id":"https://openalex.org/W1","publication_year":2022,"cited_by_count":22,"type":"article","primary_location":{"source":{"display_name":"PRX Quantum"}},"primary_topic":{"display_name":"qubits","field":{"id":"https://openalex.org/fields/31"}}},{"id":"https://openalex.org/W2","publication_year":2025,"cited_by_count":9,"type":"article","primary_location":{"source":{"display_name":"Quantum"}},"primary_topic":{"display_name":"qubits","field":{"id":"https://openalex.org/fields/31"}}}]}' ;;
   *'authors?search=Country%20Unknown'*)
-    printf '%s' '{"results":[{"id":"https://openalex.org/A55","display_name":"Country Unknown","last_known_institutions":[{"display_name":"Mystery Inst","country_code":null}],"works_count":1,"cited_by_count":5,"summary_stats":{"h_index":1}}]}' > "${out_f}"; printf '200'; exit 0 ;;
-  *'authors?search=S2%20Filter%20Miss'*)
-    printf '%s' '{"error":"down"}' > "${out_f}"; printf '503'; exit 0 ;;
+    _m_out 200 '{"results":[{"id":"https://openalex.org/A55","display_name":"Country Unknown","last_known_institutions":[{"display_name":"Mystery Inst","country_code":null}],"works_count":1,"cited_by_count":5,"summary_stats":{"h_index":1}}]}' ;;
+  *'authors?search=S2%20Filter%20Miss'*) _m_out 503 '{"error":"down"}' ;;
   *'author/search?query=S2%20Filter%20Miss'*)
-    printf '%s' '{"data":[{"authorId":"777","name":"S2 Filter Miss","affiliations":["MIT"],"paperCount":3,"citationCount":20,"hIndex":2}]}' > "${out_f}"; printf '200'; exit 0 ;;
+    _m_out 200 '{"data":[{"authorId":"777","name":"S2 Filter Miss","affiliations":["MIT"],"paperCount":3,"citationCount":20,"hIndex":2}]}' ;;
   *'authors?search=Scholar%20Target'*|*'author/search?query=Scholar%20Target'*)
-    printf '%s' '{"results":[],"data":[]}' > "${out_f}"; printf '200'; exit 0 ;;
+    _m_out 200 '{"results":[],"data":[]}' ;;
   *'view_op=search_authors&mauthors=Scholar%20Target'*)
-    printf '%s' '<div class="gsc_1usr"><a href="/citations?user=qc6CJjYAAAAJ">Elena Rostova</a><div>ETH Zurich</div></div>' > "${out_f}"; printf '200'; exit 0 ;;
+    _m_out 200 '<div class="gsc_1usr"><a href="/citations?user=qc6CJjYAAAAJ">Elena Rostova</a><div>ETH Zurich</div></div>' ;;
   *'citations?user=qc6CJjYAAAAJ&hl=en&cstart=0'*)
-    printf '%s' '<table><tr class="gsc_a_tr"><td><a class="gsc_a_at">Lattice Codes</a><div class="gs_gray">E Rostova, A Mercer</div><div class="gs_gray">PRX Quantum</div></td><td><a class="gsc_a_ac">20</a></td><td class="gsc_a_y"><span>2022</span></td></tr><tr class="gsc_a_tr"><td><a class="gsc_a_at">Fault Tolerance</a><div class="gs_gray">E Rostova</div><div class="gs_gray">Quantum</div></td><td><a class="gsc_a_ac">6</a></td><td class="gsc_a_y"><span>2025</span></td></tr></table>' > "${out_f}"; printf '200'; exit 0 ;;
-  *'author/search'*)
-    printf '%s' '{"data":[]}' > "${out_f}"; printf '200'; exit 0 ;;
+    _m_out 200 '<table><tr class="gsc_a_tr"><td><a class="gsc_a_at">Lattice Codes</a><div class="gs_gray">E Rostova, A Mercer</div><div class="gs_gray">PRX Quantum</div></td><td><a class="gsc_a_ac">20</a></td><td class="gsc_a_y"><span>2022</span></td></tr><tr class="gsc_a_tr"><td><a class="gsc_a_at">Fault Tolerance</a><div class="gs_gray">E Rostova</div><div class="gs_gray">Quantum</div></td><td><a class="gsc_a_ac">6</a></td><td class="gsc_a_y"><span>2025</span></td></tr></table>' ;;
+  *'author/search'*) _m_out 200 '{"data":[]}' ;;
 esac
-printf '{}' > "${out_f}"; printf '404'
+_m_out 404 '{}'
 EOF_DCURL
+  } > "${dest}"
   chmod +x "${dest}"
 }
 
@@ -1546,6 +1526,75 @@ akagi_suite_phase25_hardening() {
     naoko_compress_pack_file "bad_nul" "${wdir}/nul_hash.bin"
 }
 
+
+akagi_suite_phase3_pure_ram() {
+  local wdir="$1" ro_tmp="${1}/ro_tmp" ro_out="${1}/ro_out" rc=0 out_l="" out_r="" ls_ro="" ls_out=""
+  mkdir -p "${ro_tmp}" "${ro_out}"
+  chmod 500 "${ro_tmp}"
+
+  rc=0
+  out_l="$(TMPDIR="${ro_tmp}" MOCK_LOG_DIR="${wdir}" NAOKO_CURL_BIN="${wdir}/mock_curl.sh" \
+    NAOKO_HTTP_MOCK_DNS_IP="104.18.12.34" NAOKO_HTTP_FAST_TEST=1 NAOKO_CURRENT_YEAR=2026 \
+    OPENROUTER_API_KEY="sk-test-token-777" NO_COLOR=1 \
+    bash "${NAOKO_BIN}" "Alex Mercer" --years 8 --mc-runs 200 --save-snapshot "${ro_out}/p3.snap" -q)" || rc=$?
+  out_r="$(TMPDIR="${ro_tmp}" NAOKO_CURL_BIN="/usr/bin/false" NAOKO_CURRENT_YEAR=2026 NO_COLOR=1 \
+    bash "${NAOKO_BIN}" --from-snapshot "${ro_out}/p3.snap" --years 8 --mc-runs 200 -q || true)"
+  akagi_assert_eq "Phase 3 live discovery+LLM+snapshot runs with 0500 TMPDIR & replays identically" \
+    "${rc}:$([[ "${out_l}" == "${out_r}" && -n "${out_l}" ]] && printf 'ok' || printf 'bad')" "0:ok"
+
+  akagi_assert_cmd "Phase 3 --from-file .xlsx runs in RAM with 0500 TMPDIR" \
+    env TMPDIR="${ro_tmp}" NAOKO_CURRENT_YEAR=2026 NO_COLOR=1 \
+    bash "${NAOKO_BIN}" --from-file "${wdir}/selfclose.xlsx" --field physics_astronomy --years 5 --mc-runs 100 -q
+  akagi_assert_cmd "Phase 3 --from-file .ods runs in RAM with 0500 TMPDIR" \
+    env TMPDIR="${ro_tmp}" NAOKO_CURRENT_YEAR=2026 NO_COLOR=1 \
+    bash "${NAOKO_BIN}" --from-file "${wdir}/grouped.ods" --field physics_astronomy --years 5 --mc-runs 100 -q
+  TMPDIR="${ro_tmp}" MOCK_LOG_DIR="${wdir}" NAOKO_CURL_BIN="${wdir}/mock_curl.sh" \
+    NAOKO_HTTP_MOCK_DNS_IP="104.18.12.34" NAOKO_HTTP_FAST_TEST=1 HOME="${wdir}/fakehome" NO_COLOR=1 \
+    bash "${NAOKO_BIN}" "Walter Valvano" --from-browser lynx --enable-browser-engines --no-llm -q >/dev/null 2>&1 || true
+
+  ls_ro="$(ls -A "${ro_tmp}" 2>/dev/null || true)"
+  ls_out="$(ls -A "${ro_out}" 2>/dev/null || true)"
+  chmod 700 "${ro_tmp}"
+  akagi_assert_eq "Phase 3 leaves zero scratch entries in TMPDIR & zero .naoko_* files in export dir" \
+    "${ls_ro}|${ls_out}" "|p3.snap"
+}
+
+akagi_suite_phase3_kernels() {
+  local wdir="$1" rc=0 xxe_s="" dtd_ok="" sin_res="" rnk_chk="" ht_hdr="" out_ht="" frow="" q_noht="" q_ht=""
+  printf '<Workbook><Row><Cell><Data>2024</Data></Cell></Row><!ENT\nITY e SYSTEM "file:///etc/passwd"></Workbook>\n' > "${wdir}/split_xxe.xml"
+  rc=0; xxe_s="$(naoko_tab_parse_xml_sheet "${wdir}/split_xxe.xml" 2>/dev/null)" || rc=$?
+  printf '<?xml version="1.0"?><!DOCTYPE Workbook><Workbook><Row><Cell><Data>2024</Data></Cell><Cell><Data>Public Health System</Data></Cell></Row></Workbook>\n' > "${wdir}/benign_dtd.xml"
+  dtd_ok="$(naoko_tab_parse_xml_sheet "${wdir}/benign_dtd.xml" 2>/dev/null || true)"
+  akagi_assert_eq "streaming O(B) XML catches split-chunk <!ENTITY & allows benign System/Public cells" \
+    "${rc}:${xxe_s}|${dtd_ok}" $'1:|2024\tPublic Health System'
+
+  sin_res="$(LC_ALL=C awk "$(naoko_math_awk_kernel)"'BEGIN {
+    h = _nm_sinatra_h(5000, 3.20, 0.98, 12)
+    r = 5000.0 * _nm_norm_ccdf((log(h) - 3.20) / 0.98) - h
+    if (r < 0) r = -r
+    printf "%d", (r < 1e-10 ? 1 : 0)
+  }')"
+  akagi_assert_eq "safeguarded log-concave Newton-Raphson Sinatra solver residual <1e-10" "${sin_res}" "1"
+
+  rnk_chk="$(LC_ALL=C awk "${_NAOKO_MODELS_AWK_CITRANK}"'BEGIN {
+    A[1]=2; A[2]=2; _nmod_calc_h_g_i10(A, 2, M1)
+    B[1]=100; B[2]=0; B[3]=0; B[4]=0; _nmod_calc_h_g_i10(B, 4, M2)
+    C[1]=0; C[2]=0; C[3]=0; _nmod_calc_h_g_i10(C, 3, M3)
+    printf "%d,%d|%d,%d|%d,%d", M1["h"], M1["g"], M2["h"], M2["g"], M3["h"], M3["g"]
+  }')"
+  akagi_assert_eq "O(1) quadratic bucket-jump _nmod_calc_h_g_i10 exact on g^2 boundary, tail & zeros" \
+    "${rnk_chk}" "2,2|1,4|0,0"
+
+  ht_hdr="$(LC_ALL=C awk -F '\t' '$1=="# @HT_STRATA"{print $2 ":" $3}' "${wdir}/p1500.snap")"
+  out_ht="$(NAOKO_CURL_BIN="/usr/bin/false" NAOKO_CURRENT_YEAR=2026 NO_COLOR=1 \
+    bash "${NAOKO_BIN}" --from-snapshot "${wdir}/p1500.snap" --years 8 --mc-runs 200 --json -q | naoko_json_get ".candidates[0].papers_now" -)"
+  frow="$(naoko_model_resolve_field "${REPO_ROOT}/src/config/fields.tsv" "physics_astronomy" "/dev/null")"
+  q_noht="$(naoko_model_compute_baseline "${wdir}/p1500_all.tsv" "${frow}" 2026 -1 "0:0" | cut -f16)"
+  q_ht="$(naoko_model_compute_baseline "${wdir}/p1500_all.tsv" "${frow}" 2026 -1 "1500:400" | cut -f16)"
+  akagi_assert_eq "Horvitz-Thompson >1000-work # @HT_STRATA persisted & shrinks unweighted Q (M3)" \
+    "${ht_hdr}:${out_ht}:$(LC_ALL=C awk -v a="${q_ht}" -v b="${q_noht}" 'BEGIN{printf "%d", ((a+0.0)<(b+0.0))}')" "1:1500:400:460:1"
+}
+
 akagi_assert_safe_wdir() {
   local d="${1:-}"
   [[ -n "${d}" && "${d}" == "${_AKAGI_TMP}" && "${d}" != "/" && "${d}" != "${REPO_ROOT}" ]] || exit 1
@@ -1581,6 +1630,8 @@ akagi_main() {
   akagi_run_suite "wave1_security" akagi_suite_wave1_security_and_cli "${_AKAGI_TMP}"
   akagi_run_suite "phase2_diet" akagi_suite_phase2_crypto_and_compress "${_AKAGI_TMP}"
   akagi_run_suite "phase25_hardening" akagi_suite_phase25_hardening "${_AKAGI_TMP}"
+  akagi_run_suite "phase3_pure_ram" akagi_suite_phase3_pure_ram "${_AKAGI_TMP}"
+  akagi_run_suite "phase3_kernels" akagi_suite_phase3_kernels "${_AKAGI_TMP}"
 
   printf '1..%d\n' "${_AKAGI_TOTAL}"
   printf '# SUMMARY: total=%d pass=%d fail=%d skip=%d\n' \
