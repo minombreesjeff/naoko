@@ -1665,7 +1665,7 @@ akagi_suite_phase4_parallel() {
 }
 
 akagi_suite_phase4_ui() {
-  local wdir="$1" esc="" tty_c="" tty_nc="" ntty="" asc="" q_out=""
+  local wdir="$1" esc="" tty_c="" tty_nc="" ntty="" asc="" asc_ok="bad" q_out=""
   esc="$(printf '\033')"
   tty_c="$( ( LC_ALL="" LC_CTYPE="" LANG="en_US.UTF-8" NAOKO_UI_FORCE_TTY=1 NO_COLOR=""
     naoko_ui_init 0
@@ -1675,7 +1675,7 @@ akagi_suite_phase4_ui() {
     naoko_ui_bottle_finish 1 ) 2>&1 )"
   case "${tty_c}" in
     *sk-secret-999*) akagi_fail "TTY bottle UI redacts secrets (S4)" "${tty_c}" ;;
-    *"${esc}[?25l"*"${esc}[1;34m==>"*"########################"*"100.0%"*"${esc}[?25h"*)
+    *"${esc}[1;34m==>"*"${esc}[?25l"*"########################"*"100.0%"*"${esc}[?25h"*)
       akagi_ok "TTY bottle UI renders color ==>, ### bar, 100.0% & cursor hide/restore" ;;
     *) akagi_fail "TTY bottle UI color/cursor sequence mismatch" "${tty_c}" ;;
   esac
@@ -1702,8 +1702,8 @@ akagi_suite_phase4_ui() {
 
   asc="$( ( LC_ALL=C NAOKO_UI_ASCII_ONLY=1; naoko_ui_init 0; naoko_ui_bottle_start 1 "Paul Dirac"; naoko_ui_bottle_finish 1 ) 2>&1 )"
   q_out="$( ( NAOKO_UI_FORCE_TTY=1; naoko_ui_init 1; naoko_ui_phase "Silent"; naoko_ui_bottle_start 1 "Dirac"; naoko_ui_bottle_finish 1 ) 2>&1 )"
-  akagi_assert_eq "non-UTF-8 ASCII [OK] fallback & -q complete silence" \
-    "$(case "${asc}" in *"[OK] Paul Dirac"*) printf 'ok' ;; *) printf 'bad' ;; esac):${q_out}" "ok:"
+  case "${asc}" in *"[OK] Paul Dirac"*) asc_ok="ok" ;; esac
+  akagi_assert_eq "non-UTF-8 ASCII [OK] fallback & -q complete silence" "${asc_ok}:${q_out}" "ok:"
 }
 
 akagi_assert_safe_wdir() {

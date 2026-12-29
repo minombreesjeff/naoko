@@ -117,7 +117,7 @@ naoko_ui_format_lane() {
     sidx=$(( (_UI_TICK + idx) % _UI_N_SPIN ))
     glyph="${_UI_C_CYAN}${_UI_SPIN[${sidx}]}${_UI_C_RST}"
   fi
-  printf '  %s %-20.20s %s%s%s%s %5.1f%% [%s]' \
+  printf '  %s %-20.20s %s%s%s%s %3d.0%% [%s]' \
     "${glyph}" "${lbl}" "${_UI_C_GREEN}" "${bar_f}" "${_UI_C_RST}" "${bar_e}" "${pct}" "${stg:0:22}"
 }
 
