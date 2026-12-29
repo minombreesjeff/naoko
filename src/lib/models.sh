@@ -602,32 +602,73 @@ naoko_model_evaluate_candidate() {
   local seed="${_NK_COLS[17]:-}"
   [[ -n "${phd_yr}" ]] || phd_yr="-1"; [[ -n "${gr}" ]] || gr="0"
   [[ -n "${cyr}" ]] || cyr="2026"; [[ -n "${seed}" ]] || seed="9e3779b97f4a7c15f39cc0605cedc834"
-  local frow="" brow="" prow="" grow="" iqrow="" h_now="" y_now="" rec_vel="" con_hm="" peer_z=""
+  local ptid="${7:-0}" frow="" brow="" prow="" grow="" iqrow="" h_now="" y_now="" rec_vel="" con_hm="" peer_z=""
+  if [[ "${ptid}" -gt 0 && -n "${_NAOKO_PARALLEL_SH_LOADED:-}" ]]; then naoko_parallel_status "${ptid}" 15 "field & baseline"; fi
   frow="$({ [[ -z "${works_buf}" ]] || printf '%s\n' "${works_buf}"; } | naoko_model_resolve_field "${fields_tsv}" "${fhint}" "-")" || return 1
   brow="$({ [[ -z "${works_buf}" ]] || printf '%s\n' "${works_buf}"; } | naoko_model_compute_baseline "-" "${frow}" "${cyr}" "${phd_yr}" "${ht_spec}")" || return 1
+  if [[ "${ptid}" -gt 0 && -n "${_NAOKO_PARALLEL_SH_LOADED:-}" ]]; then naoko_parallel_status "${ptid}" 45 "MC: ${mc_runs} runs"; fi
   prow="$({ [[ -z "${works_buf}" ]] || printf '%s\n' "${works_buf}"; } | naoko_model_project_horizon "-" "${frow}" "${brow}" "${cyr}" "${horizon_t}" "${mc_runs}" "${seed}")" || return 1
+  if [[ "${ptid}" -gt 0 && -n "${_NAOKO_PARALLEL_SH_LOADED:-}" ]]; then naoko_parallel_status "${ptid}" 85 "Gaussians & IQ"; fi
   naoko_core_tsv_split "${brow}"
   h_now="${_NK_COLS[4]:-}"; y_now="${_NK_COLS[7]:-}"; rec_vel="${_NK_COLS[14]:-}"
   naoko_core_tsv_split "${prow}"; con_hm="${_NK_COLS[24]:-}"
   grow="$(naoko_model_gaussian_placements "${frow}" "${h_now}" "${y_now}" "${con_hm}" "${horizon_t}")" || return 1
   naoko_core_tsv_split "${grow}"; peer_z="${_NK_COLS[10]:-}"
   iqrow="$(naoko_model_synthetic_psychometrics "${frow}" "${deg}" "${pdoc}" "${hon}" "${brd}" "${gr}" "${rec_vel}" "${peer_z}")" || return 1
+  if [[ "${ptid}" -gt 0 && -n "${_NAOKO_PARALLEL_SH_LOADED:-}" ]]; then naoko_parallel_status "${ptid}" 100 "MC: done"; fi
   printf 'CANDIDATE\t%s\t%s\t%s\t%s\nFIELD\t%s\nBASELINE\t%s\nPROJECTION\t%d\t%s\nGAUSSIANS\t%s\nPSYCHOMETRICS\t%s\n' \
     "${cid}" "${fname}" "${orcid}" "${affil}" "${frow}" "${brow}" "${horizon_t}" "${prow}" "${grow}" "${iqrow}"
 }
 
-naoko_model_evaluate_batch() {
-  local fields_tsv="${1:-@ram}" batch_manifest_tsv="${2:-@ram}" horizon_t="${3:-10}" mc_runs="${4:-3000}"
-  if [[ "${batch_manifest_tsv}" == "@ram" || "${batch_manifest_tsv}" == "-" ]]; then
-    local idx=1 total="${_NK_CAND_COUNT:-0}" wbuf=""
-    [[ "${total}" -le "${NAOKO_MODEL_MAX_CANDIDATES}" ]] || { printf 'ERR\tE2BIG\tbatch_exceeds_max_candidates_%d\n' "${NAOKO_MODEL_MAX_CANDIDATES}" >&2; return 1; }
+_NMOD_PAR_FIELDS="@ram"
+_NMOD_PAR_HOR=10
+_NMOD_PAR_RUNS=3000
+naoko_model_eval_pool_task() {
+  local idx="$1" wbuf="${_NK_CAND_WORKS[$1]:-}"
+  { [[ -z "${wbuf}" ]] || printf '%s\n' "${wbuf}"; } \
+    | naoko_model_evaluate_candidate "${_NMOD_PAR_FIELDS}" "${_NK_CAND_META[${idx}]}" "-" \
+      "${_NMOD_PAR_HOR}" "${_NMOD_PAR_RUNS}" "${_NK_CAND_HT[${idx}]:-0:0}" "${idx}"
+}
+
+naoko_model_evaluate_batch_ram() {
+  local fields_tsv="$1" horizon_t="$2" mc_runs="$3" jobs="${4:-1}" show_ui="${5:-0}"
+  local idx=1 total="${_NK_CAND_COUNT:-0}" wbuf=""
+  [[ "${total}" -le "${NAOKO_MODEL_MAX_CANDIDATES}" ]] || {
+    printf 'ERR\tE2BIG\tbatch_exceeds_max_candidates_%d\n' "${NAOKO_MODEL_MAX_CANDIDATES}" >&2; return 1
+  }
+  [[ "${total}" -gt 0 ]] || return 0
+  if [[ -n "${_NAOKO_PARALLEL_SH_LOADED:-}" && ( "${jobs}" -gt 1 || "${show_ui}" == "1" ) ]]; then
+    _NMOD_PAR_FIELDS="${fields_tsv}"; _NMOD_PAR_HOR="${horizon_t}"; _NMOD_PAR_RUNS="${mc_runs}"
+    naoko_parallel_reset
     while [[ "${idx}" -le "${total}" ]]; do
-      wbuf="${_NK_CAND_WORKS[${idx}]:-}"; printf '=== BEGIN_REPORT\t%d ===\n' "${idx}"
-      { [[ -z "${wbuf}" ]] || printf '%s\n' "${wbuf}"; } \
-        | naoko_model_evaluate_candidate "${fields_tsv}" "${_NK_CAND_META[${idx}]}" "-" "${horizon_t}" "${mc_runs}" "${_NK_CAND_HT[${idx}]:-0:0}" || return 1
-      printf '=== END_REPORT\t%d ===\n' "${idx}"; idx=$((idx + 1))
+      naoko_core_tsv_split "${_NK_CAND_META[${idx}]}"
+      wbuf="${_NK_CAND_WORKS[${idx}]:-}"
+      _NP_TASK_LABEL[${idx}]="${_NK_COLS[2]:-candidate_${idx}}"
+      _NP_TASK_WEIGHT[${idx}]=$((1 + ${#wbuf}))
+      idx=$((idx + 1))
+    done
+    naoko_parallel_run_pool "${jobs}" "${total}" naoko_model_eval_pool_task 0 "${show_ui}" 1 || return 1
+    [[ "${_NP_FIRST_ERR_RC}" -eq 0 ]] || return 1
+    idx=1
+    while [[ "${idx}" -le "${total}" ]]; do
+      printf '=== BEGIN_REPORT\t%d ===\n%s\n=== END_REPORT\t%d ===\n' "${idx}" "${_NP_OUT[${idx}]}" "${idx}"
+      idx=$((idx + 1))
     done
     return 0
+  fi
+  while [[ "${idx}" -le "${total}" ]]; do
+    wbuf="${_NK_CAND_WORKS[${idx}]:-}"; printf '=== BEGIN_REPORT\t%d ===\n' "${idx}"
+    { [[ -z "${wbuf}" ]] || printf '%s\n' "${wbuf}"; } \
+      | naoko_model_evaluate_candidate "${fields_tsv}" "${_NK_CAND_META[${idx}]}" "-" "${horizon_t}" "${mc_runs}" "${_NK_CAND_HT[${idx}]:-0:0}" || return 1
+    printf '=== END_REPORT\t%d ===\n' "${idx}"; idx=$((idx + 1))
+  done
+}
+
+naoko_model_evaluate_batch() {
+  local fields_tsv="${1:-@ram}" batch_manifest_tsv="${2:-@ram}" horizon_t="${3:-10}" mc_runs="${4:-3000}" jobs="${5:-1}" show_ui="${6:-0}"
+  if [[ "${batch_manifest_tsv}" == "@ram" || "${batch_manifest_tsv}" == "-" ]]; then
+    naoko_model_evaluate_batch_ram "${fields_tsv}" "${horizon_t}" "${mc_runs}" "${jobs}" "${show_ui}"
+    return $?
   fi
   [[ ( -n "${_NAOKO_CFG_FIELDS:-}" || -f "${fields_tsv}" ) && -f "${batch_manifest_tsv}" ]] || {
     printf 'ERR\tEINVAL\tmissing_batch_inputs\n' >&2; return 1
