@@ -17,6 +17,7 @@ _NP_TASK_ARG=()
 _NP_TASK_WEIGHT=()
 _NP_TASK_SERIAL=()
 _NP_TASK_LABEL=()
+_NP_TASK_DET=()
 _NP_ORDER=()
 _NP_OUT=()
 _NP_ERR=()
@@ -150,7 +151,7 @@ naoko_parallel_resolve_jobs() {
 
 naoko_parallel_reset() {
   _NP_FIRST_ERR_RC=0; _NP_N_NONSER=0
-  _NP_TASK_ARG=(); _NP_TASK_WEIGHT=(); _NP_TASK_SERIAL=(); _NP_TASK_LABEL=()
+  _NP_TASK_ARG=(); _NP_TASK_WEIGHT=(); _NP_TASK_SERIAL=(); _NP_TASK_LABEL=(); _NP_TASK_DET=()
   _NP_ORDER=(); _NP_OUT=(); _NP_ERR=(); _NP_RC=()
 }
 
@@ -232,6 +233,30 @@ naoko_parallel_worker_loop() {
   done
 }
 
+naoko_parallel_ticker_loop() {
+  while :; do
+    sleep 0.08 >/dev/null 2>&1 4>&- || sleep 1 >/dev/null 2>&1 4>&-
+    printf 'T|1|0\n' >&4 2>/dev/null || break
+  done
+}
+
+naoko_parallel_spawn_group() {
+  local w_cnt="$1" n_tasks="$2" n_ns="$3" fn_name="$4" pace_on="$5" show_ui="$6"
+  local w=1 wpids=() tpid="" wp=""
+  exec 4>&1
+  if [[ "${show_ui}" == "1" && "${_NAOKO_UI_TTY:-0}" -eq 1 ]]; then
+    naoko_parallel_ticker_loop &
+    tpid=$!
+  fi
+  while [[ "${w}" -le "${w_cnt}" ]]; do
+    naoko_parallel_worker_loop "${w}" "${w_cnt}" "${n_tasks}" "${n_ns}" "${fn_name}" "${pace_on}" &
+    wpids[${w}]=$!; w=$((w + 1))
+  done
+  for wp in "${wpids[@]}"; do wait "${wp}" || true; done
+  if [[ -n "${tpid}" ]]; then kill "${tpid}" 2>/dev/null || true; wait "${tpid}" 2>/dev/null || true; fi
+  exec 4>&-
+}
+
 naoko_parallel_collect() {
   local n_tasks="$1" show_ui="${2:-0}" pkt="" kind="" rest="" tid="" a="" b="" i=1 done_n=0 any_err=0
   local d_buf=() w_buf=() d_seq=() w_seq=() e_seen=() e_rc=()
@@ -241,6 +266,8 @@ naoko_parallel_collect() {
     case "${tid}" in ''|*[!0-9]*) continue ;; esac
     [[ "${tid}" -ge 1 && "${tid}" -le "${n_tasks}" ]] || continue
     case "${kind}" in
+      T)
+        if [[ -n "${_NAOKO_UI_SH_LOADED:-}" ]]; then naoko_ui_tick; fi ;;
       S)
         a="${rest%%|*}"; b="${rest#*|}"
         if [[ -n "${_NAOKO_UI_SH_LOADED:-}" ]]; then naoko_ui_bottle_update "${tid}" "${a}" "${b}"; fi ;;
@@ -255,7 +282,8 @@ naoko_parallel_collect() {
       E)
         if [[ "${e_seen[${tid}]:-0}" -eq 0 ]]; then
           e_seen[${tid}]=1; e_rc[${tid}]="${rest%%|*}"; done_n=$((done_n + 1))
-          if [[ "${e_rc[${tid}]}" != "0" ]]; then any_err=1; fi
+          if [[ "${e_rc[${tid}]}" != "0" ]]; then any_err=1; a="0"; else a="1"; fi
+          if [[ "${show_ui}" == "1" && -n "${_NAOKO_UI_SH_LOADED:-}" ]]; then naoko_ui_mark_lane_done "${tid}" "${a}"; fi
         fi ;;
     esac
   done
@@ -313,7 +341,7 @@ naoko_parallel_run_pool() {
   if [[ "${jobs}" -lt 1 ]]; then jobs=1; fi
   if [[ "${jobs}" -gt "${NAOKO_PARALLEL_MAX_JOBS}" ]]; then jobs="${NAOKO_PARALLEL_MAX_JOBS}"; fi
 
-  local n_ns=0 w_cnt="${jobs}" w=1 packed="" pool_rc=0 labels=() t=1
+  local n_ns=0 w_cnt="${jobs}" packed="" pool_rc=0 labels=() t=1
   naoko_parallel_lpt_order "${n_tasks}"
   n_ns="${_NP_N_NONSER}"
   while [[ "${t}" -le "${n_tasks}" ]]; do
@@ -324,17 +352,14 @@ naoko_parallel_run_pool() {
   elif [[ "${w_cnt}" -gt "${n_tasks}" ]]; then w_cnt="${n_tasks}"; fi
 
   if [[ "${show_ui}" == "1" && -n "${_NAOKO_UI_SH_LOADED:-}" ]]; then
+    _UI_DET_PRESET=(); t=1
+    while [[ "${t}" -le "${n_tasks}" ]]; do
+      _UI_DET_PRESET[${t}]="${_NP_TASK_DET[${t}]:-1}"; t=$((t + 1))
+    done
     naoko_ui_bottle_start "${n_tasks}" "${labels[@]}"
   fi
-  packed="$({
-    exec 4>&1
-    while [[ "${w}" -le "${w_cnt}" ]]; do
-      naoko_parallel_worker_loop "${w}" "${w_cnt}" "${n_tasks}" "${n_ns}" "${fn_name}" "${pace_on}" &
-      w=$((w + 1))
-    done
-    wait
-    exec 4>&-
-  } | naoko_parallel_collect "${n_tasks}" "${show_ui}")" || pool_rc=$?
+  packed="$(naoko_parallel_spawn_group "${w_cnt}" "${n_tasks}" "${n_ns}" "${fn_name}" "${pace_on}" "${show_ui}" \
+    | naoko_parallel_collect "${n_tasks}" "${show_ui}")" || pool_rc=$?
 
   if [[ "${pool_rc}" -ne 0 ]] || ! naoko_parallel_unpack "${n_tasks}" "${packed}"; then
     if [[ "${show_ui}" == "1" && -n "${_NAOKO_UI_SH_LOADED:-}" ]]; then naoko_ui_cleanup; fi
