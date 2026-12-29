@@ -12,7 +12,7 @@ readonly NAOKO_COMPRESS_MAX_OUT_BYTES=16777216
 # Shared IEEE 802.3 CRC-32, RFC 1951 tables, Canonical Huffman + INFLATE kernel (uses _NAOKO_CRYPTO_AWK_KERNEL).
 readonly _NAOKO_COMPRESS_AWK_INFLATE_CORE='
 function _zc_fail(code) { err_code = code; exit code }
-function _zc_init_common(   i, c, k, lo, b85) {
+function _zc_init_common(   i, c, k, lo, b85, _lb, _le, _db, _de, _co) {
   _cx_init_xor()
   for (i = 1; i <= 255; i++) { CHR[i] = sprintf("%c", i) }
   CHR[0] = ""
@@ -320,7 +320,7 @@ function _zf_b85_enc(B, n,   out, i, rem, w, d0, d1, d2, d3, d4) {
   }
   return out
 }
-function _zf_b85_dec(s,   n, i, rem, w, b0, b1, b2, b3, c) {
+function _zf_b85_dec(s,   n, i, k, rem, w, b0, b1, b2, b3, c) {
   n = length(s); NIN = 0; i = 1
   while (i + 4 <= n) {
     w = 0
@@ -345,7 +345,7 @@ function _zf_b85_dec(s,   n, i, rem, w, b0, b1, b2, b3, c) {
       w = w * 85 + B85D[c]
     }
     for (k = rem; k < 5; k++) { w = w * 85 + 84 }
-    if (w >= 4294967296) { w = 4294967295 }
+    if (w >= 4294967296) { _zc_fail(4) }
     b3 = w % 256; w = (w - b3) / 256; b2 = w % 256; w = (w - b2) / 256
     b1 = w % 256; b0 = (w - b1) / 256
     INB[NIN++] = b0

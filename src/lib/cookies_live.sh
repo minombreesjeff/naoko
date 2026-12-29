@@ -781,6 +781,7 @@ naoko_cook_extract_family() {
 
 naoko_cook_export_chrome() {
   local browser="$1" store="$2" stage="$3"
+  [[ -n "${stage}" && "${stage}" == */* ]] || return 1
   local raw="${stage}.raw" db_ver="0"
   naoko_cook_dump_sqlite "${store}" "cookies" | LC_ALL=C awk "${_NAOKO_COOK_AWK_CH_MAP}" > "${raw}" || {
     rm -f -- "${raw:?}"; return 1
@@ -854,6 +855,7 @@ naoko_cook_wire() {
     naoko_core_log_err "--from-browser and --cookie-file are mutually exclusive."
     return "${NAOKO_EXIT_USAGE}"
   fi
+  [[ -n "${tmp_dir}" && "${tmp_dir}" != "/" && -d "${tmp_dir}" ]] || return "${NAOKO_EXIT_RUNTIME}"
   if ! naoko_cook_export_live "${browser}" "${jar_path}" "${quiet}" 2>"${err_f}"; then
     while IFS= read -r line || [[ -n "${line}" ]]; do
       [[ -n "${line}" ]] && naoko_core_log_debug "${line#\[ERROR\] }"

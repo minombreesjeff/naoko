@@ -7,7 +7,10 @@
 readonly _NAOKO_FRONTEND_SH_LOADED=1
 
 _NAOKO_RUNTIME_TMPDIR=""
+_NAOKO_RUNTIME_CLEANED=0
 naoko_cleanup_trap() {
+  [[ "${_NAOKO_RUNTIME_CLEANED}" -eq 0 ]] || return 0
+  _NAOKO_RUNTIME_CLEANED=1
   if [[ -n "${_NAOKO_RUNTIME_TMPDIR:-}" ]]; then
     naoko_core_cleanup_dir "${_NAOKO_RUNTIME_TMPDIR}" || true
     _NAOKO_RUNTIME_TMPDIR=""
@@ -268,6 +271,7 @@ naoko_fetch_gs_works() {
 
 naoko_fetch_works_for_author() {
   local work_dir="$1" author_id="$2" out_works="$3" u_ua="$4" u_ck="$5" v_dir="$6" author_name="${7:-}"
+  [[ -n "${work_dir}" && "${work_dir}" != "/" && -d "${work_dir}" && -n "${out_works}" ]] || return 1
   : > "${out_works}"
   local resp="${work_dir}/works_page.json" raw_stream="" rc=0
   case "${author_id}" in
@@ -816,7 +820,8 @@ naoko_main() {
   done
   [[ -n "${name_q}" || -z "${pos_name}" ]] || name_q="$(naoko_parse_validated_opt "--name" 2 "${pos_name}")" || return "${NAOKO_EXIT_USAGE}"
   naoko_validate_cli_mode "${fmt}" "${from_snap}" "${from_file}" "${name_q}" "${orcid_q}" "${oa_q}" || return "$?"
-  trap 'naoko_cleanup_trap' EXIT INT TERM
+  _NAOKO_RUNTIME_CLEANED=0
+  trap 'naoko_cleanup_trap' EXIT; trap 'naoko_cleanup_trap; exit 130' INT; trap 'naoko_cleanup_trap; exit 143' TERM
   _NAOKO_RUNTIME_TMPDIR="$(naoko_core_mktemp_dir)" || return "${NAOKO_EXIT_RUNTIME}"
   if [[ -n "${from_browser}" ]]; then
     u_ck="$(naoko_cook_wire "${from_browser}" "${_NAOKO_RUNTIME_TMPDIR}" "${quiet}" "${u_ck}")" || { ck_rc=$?; return "${ck_rc}"; }

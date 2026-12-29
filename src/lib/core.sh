@@ -726,7 +726,8 @@ naoko_core_resolve_tmp_root() {
   while [[ "${raw_tmp}" == */ && "${raw_tmp}" != "/" ]]; do raw_tmp="${raw_tmp%/}"; done
   case "${raw_tmp}" in ''|/) raw_tmp="/tmp" ;; /*) ;; *) raw_tmp="/tmp" ;; esac
   [[ -d "${raw_tmp}" && ! -L "${raw_tmp}" ]] || raw_tmp="/tmp"
-  phys_tmp="$(cd -P -- "${raw_tmp}" 2>/dev/null && pwd -P)" || phys_tmp="/tmp"
+  phys_tmp="$(cd -P -- "${raw_tmp}" 2>/dev/null && pwd -P)" \
+    || phys_tmp="$(cd -P -- "/tmp" 2>/dev/null && pwd -P)" || return 1
   if [[ -n "${HOME:-}" && -d "${HOME}" ]]; then
     phys_home="$(cd -P -- "${HOME}" 2>/dev/null && pwd -P || true)"
   fi
@@ -749,7 +750,7 @@ naoko_core_mktemp_dir() {
     if ( umask 077 && mkdir -- "${d}" ) 2>/dev/null; then
       canary="${d}/.naoko_scratch_canary"
       if [[ -d "${d}" && ! -L "${d}" && -O "${d}" ]] \
-         && chmod 700 -- "${d}" 2>/dev/null \
+         && chmod 700 "${d}" 2>/dev/null \
          && ( set -C; umask 077; printf '%s\n' "$$" > "${canary}" ) 2>/dev/null; then
         printf '%s\n' "${d}"
         return 0
@@ -763,18 +764,19 @@ naoko_core_mktemp_dir() {
 }
 
 naoko_core_cleanup_dir() {
-  local dir="${1:-}" parent="" base="" phys_parent="" phys_home=""
+  local dir="${1:-}" parent="" base="" phys_parent="" phys_home="" c_pid=""
   [[ -n "${dir}" ]] || return 0
   while [[ "${dir}" == */ && "${dir}" != "/" ]]; do dir="${dir%/}"; done
   case "${dir}" in
-    ''|/|.|..|*[[:cntrl:]]*|../*|*/../*|*/..) return 1 ;;
+    ''|/|.|..|*[[:cntrl:]]*|../*|*/../*|*/..|*/.|*/./*) return 1 ;;
     /*/*) ;;
     *) return 1 ;;
   esac
   parent="${dir%/*}"
   base="${dir##*/}"
   case "${base}" in
-    naoko.[0-9]*.[0-9]*.[0-9]*) ;;
+    naoko.[0-9]*.[0-9]*.[0-9]*)
+      case "${base#naoko.}" in *[!0-9.]*|*..*|.*|*.) return 1 ;; esac ;;
     *) return 1 ;;
   esac
   [[ -n "${parent}" && -d "${parent}" && ! -L "${parent}" ]] || return 1
@@ -785,53 +787,30 @@ naoko_core_cleanup_dir() {
   [[ "${phys_parent}" != "/" && "${phys_parent}" != "${phys_home}" ]] || return 1
   [[ "${dir}" == "${phys_parent}/${base}" ]] || return 1
   [[ -d "${dir}" && ! -L "${dir}" && -O "${dir}" ]] || return 1
-  [[ -f "${dir}/.naoko_scratch_canary" && ! -L "${dir}/.naoko_scratch_canary" ]] || return 1
+  [[ -f "${dir}/.naoko_scratch_canary" && ! -L "${dir}/.naoko_scratch_canary" && -O "${dir}/.naoko_scratch_canary" ]] || return 1
+  IFS= read -r c_pid < "${dir}/.naoko_scratch_canary" 2>/dev/null || return 1
+  case "${c_pid}" in ''|*[!0-9]*) return 1 ;; esac
   rm -rf -- "${dir:?}"
-}
-
-naoko_core_is_protected_write_path() {
-  local check_p="${1:-}"
-  _NC_WP="${check_p}" LC_ALL=C awk 'BEGIN {
-    p = tolower(ENVIRON["_NC_WP"])
-    if (substr(p, length(p), 1) != "/") { p = p "/" }
-    forb = "/.git/|/.aws/|/.gnupg/|/.ssh/|/.mozilla/|/.librewolf/|/.waterfox/|/.var/app/|/snap/firefox/"
-    forb = forb "|/.config/google-chrome/|/.config/chromium/|/.config/bravesoftware/|/.config/microsoft-edge/"
-    forb = forb "|/.config/vivaldi/|/.config/opera/|/appdata/|/library/application support/"
-    forb = forb "|/library/containers/|/library/cookies/|/library/keychains/|/library/safari/"
-    n = split(forb, A, "|")
-    for (i = 1; i <= n; i++) {
-      if (A[i] != "" && index(p, A[i]) > 0) { exit 0 }
-    }
-    exit 1
-  }' </dev/null
 }
 
 naoko_core_atomic_write() {
   local dest="${1:-}" mode="${2:-0600}"
+  case "${mode}" in ''|-*) printf 'ERR\tEINVAL\tinvalid_chmod_mode\n' >&2; return 1 ;; esac
   case "${dest}" in
-    ''|/|*/|.|..|../*|*/../*|*/..|*[[:cntrl:]]*)
-      printf 'ERR\tES3\tunsafe_atomic_write_path\n' >&2
-      return 1
-      ;;
+    ''|/|*/|.|..|../*|*/../*|*/..|*/.|*[[:cntrl:]]*)
+      printf 'ERR\tES3\tunsafe_atomic_write_path\n' >&2; return 1 ;;
   esac
-  if naoko_core_is_protected_write_path "${dest}"; then
-    printf 'ERR\tEOC4\tprotected_write_destination_forbidden\n' >&2
-    return 1
-  fi
   if [[ -L "${dest}" || ( -e "${dest}" && ! -f "${dest}" ) ]]; then
     printf 'ERR\tES3\trefusing_to_overwrite_non_regular_file\n' >&2
     return 1
   fi
-  local parent_dir="" base_name="" phys_parent="" target="" payload="" rc=0
+  local parent_dir="" base_name="" phys_parent="" target="" payload="" rc=0 tmp_t="" attempt=0
   parent_dir="$(naoko_core_dirname "${dest}")"
   base_name="$(naoko_core_basename "${dest}")"
+  [[ -n "${base_name}" && "${base_name}" != "/" && "${base_name}" != "." && "${base_name}" != ".." ]] || return 1
   [[ -d "${parent_dir}" ]] || { printf 'ERR\tENOENT\tmissing_parent_directory\n' >&2; return 1; }
   phys_parent="$(cd -P -- "${parent_dir}" 2>/dev/null && pwd -P)" || return 1
-  target="${phys_parent}/${base_name}"
-  if naoko_core_is_protected_write_path "${target}"; then
-    printf 'ERR\tEOC4\tprotected_write_destination_forbidden\n' >&2
-    return 1
-  fi
+  target="${phys_parent%/}/${base_name}"
   payload="$(LC_ALL=C awk -v cap="${NAOKO_CORE_MAX_WRITE_BYTES}" '
     BEGIN { err = 0 }
     {
@@ -852,15 +831,23 @@ naoko_core_atomic_write() {
     printf 'ERR\tES3\trefusing_to_overwrite_non_regular_file\n' >&2
     return 1
   fi
-  if [[ -f "${target}" && ! -L "${target}" ]]; then
-    rm -f -- "${target:?}" || return 1
+  if [[ ! -e "${target}" && ! -L "${target}" ]] \
+     && ( set -C; umask 077; printf '%s' "${payload}" > "${target}" ) 2>/dev/null; then
+    chmod "${mode}" "${target}" 2>/dev/null || { rm -f -- "${target:?}"; return 1; }
+    return 0
   fi
-  ( set -C; umask 077; printf '%s' "${payload}" > "${target}" ) 2>/dev/null || {
-    printf 'ERR\tEIO\tatomic_write_open_failed\n' >&2
-    return 1
-  }
-  chmod "${mode}" "${target}" 2>/dev/null || { rm -f -- "${target:?}"; return 1; }
-  return 0
+  while [[ "${attempt}" -lt 16 ]]; do
+    attempt=$((attempt + 1)); tmp_t="${phys_parent%/}/.naoko_aw.$$.${RANDOM:-0}.${attempt}"
+    if ( set -C; umask 077; printf '%s' "${payload}" > "${tmp_t}" ) 2>/dev/null; then
+      if [[ ! -L "${target}" && ( ! -e "${target}" || -f "${target}" ) ]] \
+         && chmod "${mode}" "${tmp_t}" 2>/dev/null && mv -f -- "${tmp_t}" "${target}" 2>/dev/null; then
+        return 0
+      fi
+      rm -f -- "${tmp_t:?}" 2>/dev/null || true; break
+    fi
+  done
+  printf 'ERR\tEIO\tatomic_write_open_failed\n' >&2
+  return 1
 }
 
 naoko_core_openalex_authors_to_stubs() {

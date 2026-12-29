@@ -683,7 +683,7 @@ naoko_tab_parse_xlsx() {
   local fpath="${1:-}"
   local tmp_dir="${2:-}"
   naoko_tab_check_file_bounds "${fpath}" || return 1
-  [[ -n "${tmp_dir}" && -d "${tmp_dir}" ]] || {
+  [[ -n "${tmp_dir}" && "${tmp_dir}" != "/" && -d "${tmp_dir}" ]] || {
     printf 'ERR\tEINVAL\tmissing_xlsx_tmpdir\n' >&2
     return 1
   }
@@ -713,7 +713,7 @@ naoko_tab_parse_ods() {
   local fpath="${1:-}"
   local tmp_dir="${2:-}"
   naoko_tab_check_file_bounds "${fpath}" || return 1
-  [[ -n "${tmp_dir}" && -d "${tmp_dir}" ]] || {
+  [[ -n "${tmp_dir}" && "${tmp_dir}" != "/" && -d "${tmp_dir}" ]] || {
     printf 'ERR\tEINVAL\tmissing_ods_tmpdir\n' >&2
     return 1
   }

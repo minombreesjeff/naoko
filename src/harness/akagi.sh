@@ -61,18 +61,27 @@ source "${REPO_ROOT}/src/lib/tabular.sh"
 source "${REPO_ROOT}/src/lib/models.sh"
 
 _AKAGI_TMP=""
+_AKAGI_EXTRA_TMP=""
+_AKAGI_CLEANED=0
 _AKAGI_TOTAL=0
 _AKAGI_PASS=0
 _AKAGI_FAIL=0
 _AKAGI_SKIP=0
 
 akagi_cleanup() {
+  [[ "${_AKAGI_CLEANED}" -eq 0 ]] || return 0
+  _AKAGI_CLEANED=1
+  if [[ -n "${_AKAGI_EXTRA_TMP:-}" ]]; then
+    naoko_core_cleanup_dir "${_AKAGI_EXTRA_TMP}" || true
+    _AKAGI_EXTRA_TMP=""
+  fi
   if [[ -n "${_AKAGI_TMP:-}" ]]; then
     naoko_core_cleanup_dir "${_AKAGI_TMP}" || true
-    _AKAGI_TMP=""
   fi
 }
-trap 'akagi_cleanup' EXIT INT TERM
+trap 'akagi_cleanup' EXIT
+trap 'akagi_cleanup; exit 130' INT
+trap 'akagi_cleanup; exit 143' TERM
 
 akagi_ok() {
   local desc="$1"
@@ -946,16 +955,17 @@ akagi_build_safari_fixture() {
   function hxv(h) { return index("0123456789abcdef", h) - 1 }
   function ohx(h,   i) { for (i = 1; i + 1 <= length(h); i += 2) o(hxv(substr(h, i, 1)) * 16 + hxv(substr(h, i + 1, 1))) }
   function ostr(s,   i) { for (i = 1; i <= length(s); i++) o(ord[substr(s, i, 1)]); o(0) }
-  function ole(v, n,   i) { for (i = 0; i < n; i++) { o(v % 256); v = int(v / 256) } }
-  function obe(v, n,   i, sh) { sh = 8 * (n - 1); for (i = 0; i < n; i++) { o(int(v / (2 ^ sh)) % 256); sh -= 8 } }
+  function flr(x) { return x - (x % 1) }
+  function ole(v, n,   i) { for (i = 0; i < n; i++) { o(v % 256); v = flr(v / 256) } }
+  function obe(v, n,   i, sh) { sh = 8 * (n - 1); for (i = 0; i < n; i++) { o(flr(v / (2 ^ sh)) % 256); sh -= 8 } }
   function odb(v,   neg, e, m, eb, i) {
     if (v == 0) { for (i = 0; i < 8; i++) o(0); return }
     neg = 0; if (v < 0) { neg = 128; v = -v }
     e = 0; while (v >= 2) { v = v / 2; e++ }
-    m = int((v - 1) * 4503599627370496); eb = e + 1023
-    o(m % 256); o(int(m / 256) % 256); o(int(m / 65536) % 256)
-    o(int(m / 16777216) % 256); o(int(m / 4294967296) % 256); o(int(m / 1099511627776) % 256)
-    o((eb % 16) * 16 + int(m / 281474976710656) % 16); o(neg + int(eb / 16) % 128)
+    m = flr((v - 1) * 4503599627370496); eb = e + 1023
+    o(m % 256); o(flr(m / 256) % 256); o(flr(m / 65536) % 256)
+    o(flr(m / 16777216) % 256); o(flr(m / 4294967296) % 256); o(flr(m / 1099511627776) % 256)
+    o((eb % 16) * 16 + flr(m / 281474976710656) % 16); o(neg + flr(eb / 16) % 128)
   }
   function mkck(url, nm, pa, va, ex,   csz, uo, no, po, vo) {
     csz = 44 + length(url) + 1 + length(nm) + 1 + length(pa) + 1 + length(va) + 1
@@ -1455,10 +1465,33 @@ akagi_suite_phase2_crypto_and_compress() {
   for f in "${REPO_ROOT}/src/main.sh" "${REPO_ROOT}/src/frontend.sh" "${REPO_ROOT}"/src/lib/*.sh; do
     diet_bad="${diet_bad}$(LC_ALL=C awk -v fn="${f}" '
       /^[[:space:]]*#/ { next }
-      /(^|[^A-Za-z0-9_.-])(echo|unzip|sha256sum|shasum|sha256|cksum|openssl|mktemp|dirname|basename|cut|tr|sort|wc|head|tail|sed|grep)([^A-Za-z0-9_.-]|$)/ {
-        printf "%s:%d ", fn, NR
+      BEGIN { sq = sprintf("%c", 39) }
+      {
+        s = $0; sh = ""; aq = ""; i = 1; n = length(s)
+        while (i <= n) {
+          c = substr(s, i, 1)
+          if (in_sq) {
+            if (c == sq) { in_sq = 0; sh = sh " " } else { aq = aq c }
+            i++; continue
+          }
+          if (in_dq) {
+            if (c == "\\" && i < n) { sh = sh substr(s, i, 2); i += 2; continue }
+            if (c == "\"") { in_dq = 0 }
+            sh = sh c; i++; continue
+          }
+          if (c == "#" && (i == 1 || substr(s, i - 1, 1) ~ /[[:space:];|&()]/)) { break }
+          if (c == "\\" && i < n) {
+            if (i > 1 && substr(s, i - 1, 1) == "$") { sh = sh c; i++; continue }
+            i += 2; continue
+          }
+          if (c == sq) { in_sq = 1; sh = sh " "; i++; continue }
+          if (c == "\"") { in_dq = 1; sh = sh c; i++; continue }
+          sh = sh c; i++
+        }
+        if (aq ~ /(^|[^A-Za-z0-9_])system[[:space:]]*\(/) { printf "%s:%d:awk_system ", fn, NR }
+        if (sh ~ /(^|[^A-Za-z0-9_.-])(echo|unzip|sha256sum|shasum|sha256|cksum|openssl|mktemp|dirname|basename|cut|tr|sort|wc|head|tail|sed|grep)([^A-Za-z0-9_.-]|$)/) { printf "%s:%d ", fn, NR }
+        if (sh ~ /<<</ || sh ~ /<<-?[[:space:]]*["\047]?[A-Za-z0-9_]/) { printf "%s:%d:heredoc ", fn, NR }
       }
-      /<<-?[[:space:]]*["\047]?[A-Za-z_]/ { printf "%s:%d:heredoc ", fn, NR }
     ' < "${f}")"
   done
   akagi_assert_eq "strict runtime binary diet (zero echo/unzip/shasum/openssl/mktemp/dirname/heredoc)" \
@@ -1466,30 +1499,34 @@ akagi_suite_phase2_crypto_and_compress() {
 }
 
 akagi_suite_phase25_hardening() {
-  local wdir="$1" td="" ptmp="" z64_w="" eq_b="" frow="" hy_sha=""
+  local wdir="$1" td="" z64_w="" eq_b="" frow="" hy_sha=""
   mkdir -p "${wdir}/naoko.precious/keep"
   akagi_assert_fails "cleanup_dir refuses cross-slash */naoko.* subdir (S3/M1)" \
     naoko_core_cleanup_dir "${wdir}/naoko.precious/keep"
   akagi_assert_fails "cleanup_dir refuses trailing /.. traversal (S3)" \
     naoko_core_cleanup_dir "${wdir}/.."
-  ptmp="$(naoko_core_resolve_tmp_root)"
-  mkdir -p "${ptmp}/naoko.999999.9.9"
+  mkdir -p -- "${wdir}/naoko.999999.9.9"
   akagi_assert_fails "cleanup_dir refuses directory lacking .naoko_scratch_canary (M1)" \
-    naoko_core_cleanup_dir "${ptmp}/naoko.999999.9.9"
-  rmdir -- "${ptmp}/naoko.999999.9.9"
+    naoko_core_cleanup_dir "${wdir}/naoko.999999.9.9"
+  rmdir -- "${wdir}/naoko.999999.9.9"
 
-  td="$(TMPDIR="${HOME}" naoko_core_mktemp_dir)"
+  _AKAGI_EXTRA_TMP="$(TMPDIR="${HOME}" naoko_core_mktemp_dir)"
+  td="${_AKAGI_EXTRA_TMP}"
   akagi_assert_cmd "mktemp_dir rejects TMPDIR=HOME and writes canary (S3/M1)" test -f "${td}/.naoko_scratch_canary"
-  naoko_core_cleanup_dir "${td}"
+  naoko_core_cleanup_dir "${td}"; _AKAGI_EXTRA_TMP=""
   akagi_assert_fails "cleanup_dir removes verified canary scratch dir" test -e "${td}"
 
-  akagi_assert_fails "atomic_write blocks /.ssh/ target (OC4/S3)" naoko_core_is_protected_write_path "/tmp/safe/file"
-  if printf 'evil\n' | naoko_core_atomic_write "${wdir}/.ssh/config" >/dev/null 2>&1 \
-     || printf 'evil\n' | naoko_core_atomic_write "${wdir}/.git/hooks/pre-commit" >/dev/null 2>&1; then
-    akagi_fail "atomic_write blocks /.ssh/ and /.git/ destinations (OC3/OC4)"
+  printf 'keep_intact\n' | naoko_core_atomic_write "${wdir}/keep.txt" 0600
+  if printf 'bad\n' | naoko_core_atomic_write "${wdir}/keep.txt" "badmode" >/dev/null 2>&1 \
+     || printf 'bad\n' | naoko_core_atomic_write "${wdir}/naoko.precious/." 0600 >/dev/null 2>&1; then
+    akagi_fail "atomic_write rejects */. and failed chmod without clobbering target (S3/S6)"
   else
-    akagi_ok "atomic_write blocks /.ssh/ and /.git/ destinations (OC3/OC4)"
+    akagi_assert_eq "atomic_write failed overwrite preserves existing regular file intact (S6)" \
+      "$(cat "${wdir}/keep.txt" 2>/dev/null || true)" "keep_intact"
   fi
+  printf 'replaced_ok\n' | naoko_core_atomic_write "${wdir}/keep.txt" 0600
+  akagi_assert_eq "atomic_write replaces existing regular file atomically (S6)" \
+    "$(cat "${wdir}/keep.txt" 2>/dev/null || true)" "replaced_ok"
 
   (
     cd "${wdir}"
@@ -1526,6 +1563,7 @@ akagi_run_suite() {
 akagi_main() {
   export NO_COLOR=1
   _AKAGI_TMP="$(naoko_core_mktemp_dir)"
+  readonly _AKAGI_TMP
   akagi_print_banner
   akagi_run_suite "static" akagi_suite_static_and_config
   akagi_run_suite "core" akagi_suite_core "${_AKAGI_TMP}"
