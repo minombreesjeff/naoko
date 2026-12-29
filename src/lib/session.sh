@@ -265,6 +265,27 @@ naoko_session_extract_host_cookies() {
     "${_NAOKO_SESSION_AWK_COOKIES}"
 }
 
+naoko_session_extract_host_cookies_ram() {
+  local jar_tsv="${1:-}" target_host="${2:-}" now_epoch="${3:-0}" strict_sec="${4:-0}"
+  case "${target_host}" in
+    ''|*[!A-Za-z0-9.-]*) printf 'ERR\tEINVAL\tinvalid_cookie_host\n' >&2; return 1 ;;
+  esac
+  [[ -n "${jar_tsv}" ]] || return 0
+  if [[ "${#jar_tsv}" -gt "${NAOKO_SESSION_MAX_COOKIE_BYTES}" ]]; then
+    printf 'ERR\tES5\tsession_file_exceeds_%d_bytes\n' "${NAOKO_SESSION_MAX_COOKIE_BYTES}" >&2
+    return 1
+  fi
+  case "${now_epoch}" in ''|*[!0-9]*) now_epoch=0 ;; esac
+  if [[ "${now_epoch}" -eq 0 ]]; then
+    now_epoch="$(LC_ALL=C date +%s 2>/dev/null || printf '1797206400')"
+  fi
+  printf '%s\n' "${jar_tsv}" | _NS_HOST="${target_host}" _NS_PATH="/" LC_ALL=C awk \
+    -v now_epoch="${now_epoch}" \
+    -v strict_sec="${strict_sec}" \
+    -v max_cookies="${NAOKO_SESSION_MAX_COOKIES_PER_HOST}" \
+    "${_NAOKO_SESSION_AWK_COOKIES}"
+}
+
 naoko_session_resolve_vault_item() {
   local vault_dir="${1:-}"
   local target_host="${2:-}"
@@ -297,6 +318,7 @@ naoko_session_build_curl_config() {
   local argv_cookie_file="${6:-}"
   local vault_dir="${7:-}"
   local now_epoch="${8:-0}"
+  local live_cookie_jar="${9:-}"
 
   local eff_ua="" vault_ua_file="" raw_vua="" c_hdr="" vault_ck_file="" host_lc=""
   eff_ua="$(naoko_session_sanitize_ua "${default_ua}")" || return 1
@@ -313,7 +335,9 @@ naoko_session_build_curl_config() {
 
   if [[ "${allow_cookies}" == "true" ]]; then
     host_lc="$(naoko_core_tolower "${target_host}")"
-    if [[ -n "${argv_cookie_file}" ]]; then
+    if [[ -n "${live_cookie_jar}" ]]; then
+      c_hdr="$(naoko_session_extract_host_cookies_ram "${live_cookie_jar}" "${target_host}" "${now_epoch}" 0)" || return 1
+    elif [[ -n "${argv_cookie_file}" ]]; then
       c_hdr="$(naoko_session_extract_host_cookies "${argv_cookie_file}" "${target_host}" "${now_epoch}" 0 1)" || return 1
     elif [[ -n "${vault_dir}" && -d "${vault_dir}" ]]; then
       if vault_ck_file="$(naoko_session_resolve_vault_item "${vault_dir}" "${target_host}" "cookies" "${NAOKO_SESSION_MAX_COOKIE_BYTES}")"; then
@@ -349,8 +373,8 @@ naoko_session_print_export_guide() {
     "  Method C (Opt-in live browser import, read-only, via --from-browser):" \
     "    naoko --from-browser firefox" \
     "    (ids: safari chrome chromium brave edge vivaldi opera firefox librewolf waterfox lynx)" \
-    "    Cookie rows are copied read-only into a 0600 scratch jar, host-pinned per" \
-    "    request, and deleted at exit. Nothing is ever written back to the browser" \
+    "    Cookie rows are read into an unexported in-RAM jar, host-pinned per" \
+    "    request, and discarded at exit. Nothing is ever written to disk or the browser" \
     "    profile; Chrome-family values are decrypted locally via the browser's own" \
     "    OS key entry (the secret is never printed, logged, or written anywhere)."
 }

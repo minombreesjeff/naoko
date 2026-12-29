@@ -6,8 +6,7 @@
 # Scope is strictly cookie stores - nothing more (never passwords, history, cache, or
 # local state) and nothing less (all profiles of the chosen store are exported). Reads
 # are byte-stream only; nothing is ever written back to a browser profile. Extracted
-# rows land in a 0600 scratch Netscape jar that the standard session host-pinning layer
-# (lib/session.sh) consumes; the jar dies with the EXIT INT TERM trap.
+# rows stay strictly in unexported RAM consumed by lib/session.sh host-pinning.
 # Supported ids: safari chrome chromium brave edge vivaldi opera firefox librewolf waterfox lynx
 # Chrome-family v10/v11 cookie values are decrypted locally in pure POSIX awk memory
 # (PBKDF2-HMAC-SHA1 + AES-128-CBC + Chromium v24 32-byte domain-hash strip; zero argv or
@@ -761,113 +760,115 @@ naoko_cook_resolve_stores() {
 }
 
 naoko_cook_extract_family() {
-  local browser="$1" store="$2" stage="$3"
+  local browser="$1" store="$2" stage="${3:--}"
+  if [[ "${stage}" != "-" ]]; then
+    naoko_cook_extract_family "${browser}" "${store}" "-" > "${stage}"
+    return $?
+  fi
   case "${browser}" in
-    lynx)
-      naoko_cook_parse_netscape "${store}" > "${stage}" || return 1
-      ;;
-    safari)
-      naoko_cook_dump_safari "${store}" > "${stage}" || return 1
-      ;;
+    lynx)   naoko_cook_parse_netscape "${store}" || return 1 ;;
+    safari) naoko_cook_dump_safari "${store}" || return 1 ;;
     firefox|librewolf|waterfox)
-      naoko_cook_dump_sqlite "${store}" "moz_cookies" | LC_ALL=C awk "${_NAOKO_COOK_AWK_FF_MAP}" > "${stage}" || return 1
-      ;;
+      naoko_cook_dump_sqlite "${store}" "moz_cookies" | LC_ALL=C awk "${_NAOKO_COOK_AWK_FF_MAP}" || return 1 ;;
     chrome|chromium|brave|edge|vivaldi|opera)
-      naoko_cook_export_chrome "${browser}" "${store}" "${stage}" || return 1
-      ;;
+      naoko_cook_export_chrome "${browser}" "${store}" "-" || return 1 ;;
   esac
   return 0
 }
 
 naoko_cook_export_chrome() {
-  local browser="$1" store="$2" stage="$3"
-  [[ -n "${stage}" && "${stage}" == */* ]] || return 1
-  local raw="${stage}.raw" db_ver="0"
-  naoko_cook_dump_sqlite "${store}" "cookies" | LC_ALL=C awk "${_NAOKO_COOK_AWK_CH_MAP}" > "${raw}" || {
-    rm -f -- "${raw:?}"; return 1
-  }
+  local browser="$1" store="$2" stage="${3:--}" raw_rows="" db_ver="0"
+  raw_rows="$(naoko_cook_dump_sqlite "${store}" "cookies" | LC_ALL=C awk "${_NAOKO_COOK_AWK_CH_MAP}")" || return 1
   db_ver="$(naoko_cook_chrome_db_version "${store}")"
-  naoko_cook_chrome_finalize "${raw}" "${stage}" "${browser}" "${db_ver}" || { rm -f -- "${raw:?}"; return 1; }
-  rm -f -- "${raw:?}"
-  return 0
+  { [[ -z "${raw_rows}" ]] || printf '%s\n' "${raw_rows}"; } \
+    | naoko_cook_chrome_finalize "-" "${stage}" "${browser}" "${db_ver}"
 }
 
 naoko_cook_chrome_finalize() {
-  local raw="$1" stage="$2" browser="$3" db_ver="${4:-0}"
+  local raw="${1:--}" stage="${2:--}" browser="$3" db_ver="${4:-0}"
   local key_hex="${_NAOKO_COOK_CACHED_K1:-}" fb_hex="${_NAOKO_COOK_CACHED_K2:-}"
   [[ -n "${key_hex}" ]] || key_hex="$(naoko_cook_chrome_key "${browser}")" || return 1
   [[ -n "${fb_hex}" ]] || fb_hex="$(naoko_cook_pbkdf2_sha1_16 "peanuts" "saltysalt" 1)" || return 1
-  naoko_crypto_aes128_cbc_batch "${key_hex}" "${fb_hex}" "${db_ver}" < "${raw}" > "${stage}"
+  if [[ "${raw}" == "-" && "${stage}" == "-" ]]; then
+    naoko_crypto_aes128_cbc_batch "${key_hex}" "${fb_hex}" "${db_ver}"
+  elif [[ "${raw}" == "-" ]]; then
+    naoko_crypto_aes128_cbc_batch "${key_hex}" "${fb_hex}" "${db_ver}" > "${stage}"
+  elif [[ "${stage}" == "-" ]]; then
+    naoko_crypto_aes128_cbc_batch "${key_hex}" "${fb_hex}" "${db_ver}" < "${raw}"
+  else
+    naoko_crypto_aes128_cbc_batch "${key_hex}" "${fb_hex}" "${db_ver}" < "${raw}" > "${stage}"
+  fi
+}
+
+_NCK_CAP_OUT=""
+_NCK_CAP_ERR=""
+naoko_cook_capture_ram() {
+  local comb="" rc=0 rem="" ln=""
+  _NCK_CAP_OUT=""; _NCK_CAP_ERR=""
+  comb="$({ { "$@" | LC_ALL=C awk '{ print "O:" $0 }' >&3; } 2>&1 \
+    | LC_ALL=C awk '{ print "E:" $0 }'; } 3>&1)" || rc=$?
+  rem="${comb}"
+  while [[ -n "${rem}" ]]; do
+    case "${rem}" in *$'\n'*) ln="${rem%%$'\n'*}"; rem="${rem#*$'\n'}" ;; *) ln="${rem}"; rem="" ;; esac
+    case "${ln}" in
+      O:*) _NCK_CAP_OUT="${_NCK_CAP_OUT}${ln#O:}"$'\n' ;;
+      E:*) _NCK_CAP_ERR="${_NCK_CAP_ERR}${ln#E:}"$'\n' ;;
+    esac
+  done
+  return "${rc}"
 }
 
 naoko_cook_export_live() {
-  local browser="$1" out_file="$2" quiet="${3:-0}"
-  local stores="" rem="" store="" sdir="" merged="" one="" wlog="" ok=0
+  local browser="$1" out_file="${2:--}" quiet="${3:-0}"
+  local stores="" rem="" store="" merged="" wlog="" ok=0
   local _NAOKO_COOK_CACHED_K1="" _NAOKO_COOK_CACHED_K2=""
-  naoko_cook_valid_id "${browser}" || {
-    naoko_core_log_err "unsupported_browser_id:${browser}"
-    return 1
-  }
+  naoko_cook_valid_id "${browser}" || { naoko_core_log_err "unsupported_browser_id:${browser}"; return 1; }
   stores="$(naoko_cook_resolve_stores "${browser}")" || return 1
   case "${browser}" in
     chrome|chromium|brave|edge|vivaldi|opera)
       _NAOKO_COOK_CACHED_K1="$(naoko_cook_chrome_key "${browser}" 2>/dev/null || true)"
-      _NAOKO_COOK_CACHED_K2="$(naoko_cook_pbkdf2_sha1_16 "peanuts" "saltysalt" 1 2>/dev/null || true)"
-      ;;
+      _NAOKO_COOK_CACHED_K2="$(naoko_cook_pbkdf2_sha1_16 "peanuts" "saltysalt" 1 2>/dev/null || true)" ;;
   esac
-  sdir="$(naoko_core_mktemp_dir)" || return 1
-  merged="${sdir}/merged.rows"; one="${sdir}/one.rows"; wlog="${sdir}/warn.log"
-  : > "${merged}"; : > "${wlog}"
   rem="${stores}"
   while [[ -n "${rem}" ]]; do
-    case "${rem}" in
-      *$'\n'*) store="${rem%%$'\n'*}"; rem="${rem#*$'\n'}" ;;
-      *) store="${rem}"; rem="" ;;
-    esac
+    case "${rem}" in *$'\n'*) store="${rem%%$'\n'*}"; rem="${rem#*$'\n'}" ;; *) store="${rem}"; rem="" ;; esac
     [[ -n "${store}" ]] || continue
-    if naoko_cook_extract_family "${browser}" "${store}" "${one}" 2>>"${wlog}"; then
-      ok=$((ok + 1))
-      cat "${one}" >> "${merged}"
+    if naoko_cook_capture_ram naoko_cook_extract_family "${browser}" "${store}" "-"; then
+      ok=$((ok + 1)); merged="${merged}${_NCK_CAP_OUT}"
     fi
+    wlog="${wlog}${_NCK_CAP_ERR}"
   done
   if [[ "${ok}" -eq 0 ]]; then
-    [[ -s "${wlog}" ]] && cat "${wlog}" >&2
-    naoko_core_cleanup_dir "${sdir}"
+    [[ -n "${wlog}" ]] && printf '%s' "${wlog}" >&2
     return 1
   fi
   if [[ "${quiet}" != "1" ]]; then
-    LC_ALL=C awk '/^\[WARN\] / && !seen[$0]++ { print }' "${wlog}" >&2
-    [[ -s "${merged}" ]] || naoko_core_log_warn "no cookies extracted from ${browser} store"
+    [[ -n "${wlog}" ]] && printf '%s' "${wlog}" | LC_ALL=C awk '/^\[WARN\] / && !seen[$0]++ { print }' >&2
+    [[ -n "${merged}" ]] || naoko_core_log_warn "no cookies extracted from ${browser} store"
   fi
-  naoko_core_atomic_write "${out_file}" 0600 < "${merged}" 2>/dev/null || {
-    naoko_core_log_err "cookie_scratch_write_failed"
-    naoko_core_cleanup_dir "${sdir}"
-    return 1
+  if [[ "${out_file}" == "-" ]]; then [[ -z "${merged}" ]] || printf '%s' "${merged}"; return 0; fi
+  { [[ -z "${merged}" ]] || printf '%s' "${merged}"; } | naoko_core_write_export_file "${out_file}" 0600 2>/dev/null || {
+    naoko_core_log_err "cookie_scratch_write_failed"; return 1
   }
-  naoko_core_cleanup_dir "${sdir}"
   return 0
 }
 
 naoko_cook_wire() {
-  local browser="$1" tmp_dir="$2" quiet="$3" existing_ck="$4"
-  local jar_path="${tmp_dir}/live_cookies.txt" err_f="${tmp_dir}/live_cookies.err" line=""
+  local browser="$1" _unused_tmp="${2:--}" quiet="$3" existing_ck="$4" rem="" line=""
   if [[ -n "${existing_ck}" ]]; then
     naoko_core_log_err "--from-browser and --cookie-file are mutually exclusive."
     return "${NAOKO_EXIT_USAGE}"
   fi
-  [[ -n "${tmp_dir}" && "${tmp_dir}" != "/" && -d "${tmp_dir}" ]] || return "${NAOKO_EXIT_RUNTIME}"
-  if ! naoko_cook_export_live "${browser}" "${jar_path}" "${quiet}" 2>"${err_f}"; then
-    while IFS= read -r line || [[ -n "${line}" ]]; do
+  if ! naoko_cook_capture_ram naoko_cook_export_live "${browser}" "-" "${quiet}"; then
+    rem="${_NCK_CAP_ERR}"
+    while [[ -n "${rem}" ]]; do
+      case "${rem}" in *$'\n'*) line="${rem%%$'\n'*}"; rem="${rem#*$'\n'}" ;; *) line="${rem}"; rem="" ;; esac
       [[ -n "${line}" ]] && naoko_core_log_debug "${line#\[ERROR\] }"
-    done < "${err_f}"
-    rm -f -- "${err_f:?}"
+    done
     naoko_core_log_err "Live browser cookie import failed for: ${browser}"
     return "${NAOKO_EXIT_RUNTIME}"
   fi
-  if [[ "${quiet}" != "1" && -s "${err_f}" ]]; then
-    cat "${err_f}" >&2
-  fi
-  rm -f -- "${err_f:?}"
+  if [[ "${quiet}" != "1" && -n "${_NCK_CAP_ERR}" ]]; then printf '%s' "${_NCK_CAP_ERR}" >&2; fi
   [[ "${quiet}" == "1" ]] || naoko_core_log_info "Imported live browser cookies (read-only): ${browser}"
-  printf '%s\n' "${jar_path}"
+  [[ -z "${_NCK_CAP_OUT}" ]] || printf '%s' "${_NCK_CAP_OUT}"
 }

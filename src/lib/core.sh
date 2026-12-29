@@ -795,7 +795,7 @@ naoko_core_cleanup_dir() {
 
 naoko_core_atomic_write() {
   local dest="${1:-}" mode="${2:-0600}"
-  case "${mode}" in ''|-*) printf 'ERR\tEINVAL\tinvalid_chmod_mode\n' >&2; return 1 ;; esac
+  case "${mode}" in [0-7][0-7][0-7]|[0-7][0-7][0-7][0-7]) ;; *) printf 'ERR\tEINVAL\tinvalid_chmod_mode\n' >&2; return 1 ;; esac
   case "${dest}" in
     ''|/|*/|.|..|../*|*/../*|*/..|*/.|*[[:cntrl:]]*)
       printf 'ERR\tES3\tunsafe_atomic_write_path\n' >&2; return 1 ;;
@@ -850,13 +850,48 @@ naoko_core_atomic_write() {
   return 1
 }
 
+naoko_core_write_export_file() {
+  local dest="${1:-}" mode="${2:-0600}"
+  case "${mode}" in [0-7][0-7][0-7]|[0-7][0-7][0-7][0-7]) ;; *) printf 'ERR\tEINVAL\tinvalid_chmod_mode\n' >&2; return 1 ;; esac
+  case "${dest}" in
+    ''|/|*/|.|..|../*|*/../*|*/..|*/.|*[[:cntrl:]]*)
+      printf 'ERR\tES3\tunsafe_export_write_path\n' >&2; return 1 ;;
+  esac
+  if [[ -L "${dest}" || ( -e "${dest}" && ! -f "${dest}" ) ]]; then
+    printf 'ERR\tES3\trefusing_to_overwrite_non_regular_file\n' >&2; return 1
+  fi
+  local parent_dir="" base_name="" phys_parent="" target="" payload="" rc=0
+  parent_dir="$(naoko_core_dirname "${dest}")"
+  base_name="$(naoko_core_basename "${dest}")"
+  [[ -n "${base_name}" && "${base_name}" != "/" && "${base_name}" != "." && "${base_name}" != ".." ]] || return 1
+  [[ -d "${parent_dir}" ]] || { printf 'ERR\tENOENT\tmissing_parent_directory\n' >&2; return 1; }
+  phys_parent="$(cd -P -- "${parent_dir}" 2>/dev/null && pwd -P)" || return 1
+  target="${phys_parent%/}/${base_name}"
+  payload="$(LC_ALL=C awk -v cap="${NAOKO_CORE_MAX_WRITE_BYTES}" '
+    BEGIN { err = 0 }
+    { tot += length($0) + 1; if (tot > (cap + 0)) { err = 2; exit 2 }; printf "%s\n", $0 }
+    END { if (err != 0) exit err; printf "X" }')" || rc=$?
+  [[ "${rc}" -eq 0 ]] || { printf 'ERR\tES5\texport_write_exceeded_cap\n' >&2; return 1; }
+  payload="${payload%X}"
+  if [[ -L "${target}" || ( -e "${target}" && ! -f "${target}" ) ]]; then
+    printf 'ERR\tES3\trefusing_to_overwrite_non_regular_file\n' >&2; return 1
+  fi
+  if [[ ! -e "${target}" && ! -L "${target}" ]]; then
+    ( set -C; umask 077; printf '%s' "${payload}" > "${target}" ) 2>/dev/null || return 1
+    chmod "${mode}" "${target}" 2>/dev/null || { rm -f -- "${target:?}"; return 1; }
+    return 0
+  fi
+  chmod "${mode}" "${target}" 2>/dev/null || return 1
+  ( umask 077; printf '%s' "${payload}" >| "${target}" ) 2>/dev/null
+}
+
 naoko_core_openalex_authors_to_stubs() {
-  local json_file="${1:-}"
+  local json_file="${1:--}"
   naoko_json_flatten "${json_file}" | LC_ALL=C awk "${_NAOKO_CORE_AWK_UNESC}${_NAOKO_CORE_AWK_OA_AUTHORS}"
 }
 
 naoko_core_openalex_works_to_tsv() {
-  local json_file="${1:-}"
+  local json_file="${1:--}"
   local target_author_id="${2:-}"
   local emit_meta="${3:-0}"
   naoko_json_flatten "${json_file}" \
@@ -864,12 +899,12 @@ naoko_core_openalex_works_to_tsv() {
 }
 
 naoko_core_s2_authors_to_stubs() {
-  local json_file="${1:-}"
+  local json_file="${1:--}"
   naoko_json_flatten "${json_file}" | LC_ALL=C awk "${_NAOKO_CORE_AWK_UNESC}${_NAOKO_CORE_AWK_S2_AUTHORS}"
 }
 
 naoko_core_s2_papers_to_tsv() {
-  local json_file="${1:-}"
+  local json_file="${1:--}"
   local target_author_id="${2:-}"
   local emit_meta="${3:-0}" page_idx="${4:-1}"
   naoko_json_flatten "${json_file}" \
@@ -877,49 +912,58 @@ naoko_core_s2_papers_to_tsv() {
 }
 
 _NAOKO_CORE_PROMPTS_SRC=""
-_NAOKO_CORE_PROMPTS_FLAT=""
+_NAOKO_PROMPTS_FLAT=""
+_NK_PROMPT_TEMP=""
+_NK_PROMPT_MAX_TOKS=""
+_NK_PROMPT_SYS=""
+_NK_PROMPT_USR=""
 naoko_core_prime_prompts() {
-  local prompts_json="${1:-}"
+  local prompts_json="${1:-@ram}"
+  if [[ -n "${_NAOKO_CFG_PROMPTS:-}" && ( "${prompts_json}" == "@ram" || "${prompts_json}" == "${NAOKO_CONFIG_PROMPTS:-}" ) ]]; then
+    if [[ "${_NAOKO_CORE_PROMPTS_SRC}" != "@ram" || -z "${_NAOKO_PROMPTS_FLAT}" ]]; then
+      _NAOKO_PROMPTS_FLAT="$(printf '%s\n' "${_NAOKO_CFG_PROMPTS}" | naoko_json_flatten -)" || return 1
+      _NAOKO_CORE_PROMPTS_SRC="@ram"
+    fi
+    return 0
+  fi
   [[ -n "${prompts_json}" && -f "${prompts_json}" ]] || return 1
-  if [[ "${_NAOKO_CORE_PROMPTS_SRC}" != "${prompts_json}" || -z "${_NAOKO_CORE_PROMPTS_FLAT}" ]]; then
-    _NAOKO_CORE_PROMPTS_FLAT="$(naoko_json_flatten "${prompts_json}")" || return 1
+  if [[ "${_NAOKO_CORE_PROMPTS_SRC}" != "${prompts_json}" || -z "${_NAOKO_PROMPTS_FLAT}" ]]; then
+    _NAOKO_PROMPTS_FLAT="$(naoko_json_flatten "${prompts_json}")" || return 1
     _NAOKO_CORE_PROMPTS_SRC="${prompts_json}"
   fi
   return 0
 }
 
 naoko_core_interpolate_prompt() {
-  local prompts_json="${1:-}" tmpl_id="${2:-}" out_dir="${3:-}" subj_name="${4:-}"
+  local prompts_json="${1:-@ram}" tmpl_id="${2:-}" out_dir="${3:--}" subj_name="${4:-}"
   local max_cands="${5:-5}" orc_hint="${6:-}" aff_hint="${7:-}" fld_hint="${8:-}"
   local allowed_flds="${9:-default_general}" raw_stubs="${10:-}" raw_snips="${11:-}"
-  [[ -f "${prompts_json}" && -d "${out_dir}" ]] || return 1
-
+  [[ "${out_dir}" == "-" || -d "${out_dir}" ]] || return 1
   local flat_p="" idx="" temp="" max_toks="" sys_i="" usr_t="" san_stubs="" san_snips=""
   naoko_core_prime_prompts "${prompts_json}" || return 1
-  flat_p="${_NAOKO_CORE_PROMPTS_FLAT}"
+  flat_p="${_NAOKO_PROMPTS_FLAT}"
   idx="$(printf '%s\n' "${flat_p}" | _NC_TID="${tmpl_id}" LC_ALL=C awk -F '\t' '
     $1 ~ /^\.templates\[[0-9]+\]\.id$/ && $3 == ENVIRON["_NC_TID"] {
       s = $1; sub(/^\.templates\[/, "", s); sub(/\].*$/, "", s); print s; exit 0
     }')"
-  if [[ -z "${idx}" ]]; then
-    printf 'ERR\tENOENT\tunknown_prompt_template:%s\n' "${tmpl_id}" >&2
-    return 1
-  fi
+  [[ -n "${idx}" ]] || { printf 'ERR\tENOENT\tunknown_prompt_template:%s\n' "${tmpl_id}" >&2; return 1; }
   temp="$(printf '%s\n' "${flat_p}" | naoko_json_get_flat ".templates[${idx}].temperature")" || temp="0.0"
   max_toks="$(printf '%s\n' "${flat_p}" | naoko_json_get_flat ".templates[${idx}].max_output_tokens")" || max_toks="1536"
   sys_i="$(printf '%s\n' "${flat_p}" | naoko_json_get_flat ".templates[${idx}].system_instruction")" || return 1
   usr_t="$(printf '%s\n' "${flat_p}" | naoko_json_get_flat ".templates[${idx}].user_template")" || return 1
   san_stubs="$(naoko_json_sanitize_untrusted "${raw_stubs}" 12000)" || return 1
   san_snips="$(naoko_json_sanitize_untrusted "${raw_snips}" 10000)" || return 1
-
-  _NC_TXT="${sys_i}" _NC_SN="${subj_name}" _NC_MC="${max_cands}" _NC_OR="${orc_hint}" \
-    _NC_AF="${aff_hint}" _NC_FL="${fld_hint}" _NC_AL="${allowed_flds}" \
-    _NC_ST="${san_stubs}" _NC_SP="${san_snips}" \
-    LC_ALL=C awk "${_NAOKO_CORE_AWK_INTERPOLATE}" </dev/null > "${out_dir}/prompt_sys.txt"
-  _NC_TXT="${usr_t}" _NC_SN="${subj_name}" _NC_MC="${max_cands}" _NC_OR="${orc_hint}" \
-    _NC_AF="${aff_hint}" _NC_FL="${fld_hint}" _NC_AL="${allowed_flds}" \
-    _NC_ST="${san_stubs}" _NC_SP="${san_snips}" \
-    LC_ALL=C awk "${_NAOKO_CORE_AWK_INTERPOLATE}" </dev/null > "${out_dir}/prompt_usr.txt"
+  _NK_PROMPT_TEMP="${temp}"; _NK_PROMPT_MAX_TOKS="${max_toks}"
+  _NK_PROMPT_SYS="$(_NC_TXT="${sys_i}" _NC_SN="${subj_name}" _NC_MC="${max_cands}" _NC_OR="${orc_hint}" \
+    _NC_AF="${aff_hint}" _NC_FL="${fld_hint}" _NC_AL="${allowed_flds}" _NC_ST="${san_stubs}" _NC_SP="${san_snips}" \
+    LC_ALL=C awk "${_NAOKO_CORE_AWK_INTERPOLATE}" </dev/null)"
+  _NK_PROMPT_USR="$(_NC_TXT="${usr_t}" _NC_SN="${subj_name}" _NC_MC="${max_cands}" _NC_OR="${orc_hint}" \
+    _NC_AF="${aff_hint}" _NC_FL="${fld_hint}" _NC_AL="${allowed_flds}" _NC_ST="${san_stubs}" _NC_SP="${san_snips}" \
+    LC_ALL=C awk "${_NAOKO_CORE_AWK_INTERPOLATE}" </dev/null)"
+  if [[ "${out_dir}" != "-" ]]; then
+    printf '%s' "${_NK_PROMPT_SYS}" > "${out_dir}/prompt_sys.txt"
+    printf '%s' "${_NK_PROMPT_USR}" > "${out_dir}/prompt_usr.txt"
+  fi
   printf '%s\t%s\n' "${temp}" "${max_toks}"
 }
 
