@@ -7,6 +7,7 @@ readonly _NAOKO_MATH_SH_LOADED=1
 
 readonly NAOKO_MATH_PI="3.14159265358979323846"
 readonly NAOKO_MATH_MAX_BISECT_ITERS=80
+readonly NAOKO_MATH_MAX_NR_ITERS=12
 readonly NAOKO_MATH_MAX_STREAM_ROWS=100000
 readonly NAOKO_MATH_MAX_RNG_TRIES=256
 
@@ -98,18 +99,37 @@ function _nm_aging_mult(age_yr, mu_t, sig_t,    denom) {
   return _nm_norm_cdf((log(age_yr) - mu_t) / sig_t) / denom
 }
 
-function _nm_sinatra_h(n_papers, mu_lnc10, sig_p, max_iters,    lo, hi, mid, iter, prob) {
+function _nm_sinatra_h(n_papers, mu_lnc10, sig_p, max_iters,    ln_n, zhi, g0, zlo, z, iter, cc, lnc, mills, z2, s, gz, gp, zn, dz, h) {
   if (n_papers <= 0.0) { return 0.0 }
   if (sig_p <= 0.0) { sig_p = 0.90 }
-  if (max_iters <= 0) { max_iters = 80 }
-  lo = _nm_min(1e-6, 0.5 * n_papers)
-  hi = n_papers
-  for (iter = 1; iter <= max_iters; iter++) {
-    mid = 0.5 * (lo + hi)
-    prob = _nm_norm_ccdf((log(mid) - mu_lnc10) / sig_p)
-    if (n_papers * prob > mid) { lo = mid } else { hi = mid }
+  if (max_iters <= 0 || max_iters > 24) { max_iters = 12 }
+  ln_n = log(n_papers); zhi = (ln_n - mu_lnc10) / sig_p
+  if (zhi <= -38.0) { return n_papers }
+  g0 = ln_n - 0.69314718055994530942 - mu_lnc10
+  if (g0 >= 0.0) {
+    zlo = 0.0; z = -sig_p + sqrt(sig_p * sig_p + 2.0 * g0)
+    if (z <= zlo || z >= zhi) { z = 0.5 * zhi }
+  } else {
+    zlo = g0 / sig_p; zhi = 0.0; z = (ln_n - 0.35 - mu_lnc10) / sig_p
+    if (z <= zlo || z >= zhi) { z = 0.5 * zlo }
   }
-  return 0.5 * (lo + hi)
+  for (iter = 1; iter <= max_iters; iter++) {
+    if (z > 25.0) {
+      z2 = z * z; s = 1.0 - 1.0 / z2 + 3.0 / (z2 * z2) - 15.0 / (z2 * z2 * z2)
+      lnc = -0.91893853320467274178 - 0.5 * z2 - log(z) + log(s); mills = z / s
+    } else {
+      cc = _nm_norm_ccdf(z); lnc = log(cc); mills = _nm_norm_pdf(z) / cc
+    }
+    gz = ln_n + lnc - mu_lnc10 - sig_p * z
+    if (_nm_abs(gz) <= 1e-14) { break }
+    if (gz > 0.0) { zlo = z } else { zhi = z }
+    gp = -mills - sig_p; zn = z - gz / gp
+    if (zn <= zlo || zn >= zhi) { zn = 0.5 * (zlo + zhi) }
+    dz = zn - z; z = zn
+    if (_nm_abs(dz) <= 1e-13) { break }
+  }
+  h = exp(mu_lnc10 + sig_p * z)
+  return (h > n_papers) ? n_papers : h
 }
 
 function _nm_rng_init(s1, s2,    a1, a2) {
@@ -150,36 +170,28 @@ function _nm_rng_norm(    u1, u2, r, theta) {
   return r * cos(theta)
 }
 
-function _nm_rng_gamma(alpha, scale,    boost, a_eff, d, c, tries, x, v, u, g_val) {
-  if (alpha <= 0.0 || scale <= 0.0) { return 0.0 }
-  boost = 1.0
-  a_eff = alpha
-  if (a_eff < 1.0) {
-    u = _nm_rng_u01()
-    if (u < 1e-15) { u = 1e-15 }
-    boost = exp(log(u) / a_eff)
-    a_eff = a_eff + 1.0
-  }
-  d = a_eff - (1.0 / 3.0)
-  c = 1.0 / sqrt(9.0 * d)
-  g_val = a_eff
+function _nm_rng_gamma_pre(d, c,    tries, x, v, u, g_val) {
+  g_val = d + (1.0 / 3.0)
   for (tries = 1; tries <= 256; tries++) {
-    x = _nm_rng_norm()
-    v = 1.0 + c * x
+    x = _nm_rng_norm(); v = 1.0 + c * x
     if (v > 0.0) {
-      v = v * v * v
-      u = _nm_rng_u01()
-      if (u < 1.0 - 0.0331 * (x * x) * (x * x)) {
-        g_val = d * v
-        break
-      }
-      if (log(u) < 0.5 * x * x + d * (1.0 - v + log(v))) {
-        g_val = d * v
-        break
-      }
+      v = v * v * v; u = _nm_rng_u01()
+      if (u < 1.0 - 0.0331 * (x * x) * (x * x)) { g_val = d * v; break }
+      if (log(u) < 0.5 * x * x + d * (1.0 - v + log(v))) { g_val = d * v; break }
     }
   }
-  return g_val * boost * scale
+  return g_val
+}
+
+function _nm_rng_gamma(alpha, scale,    boost, a_eff, d, c, u) {
+  if (alpha <= 0.0 || scale <= 0.0) { return 0.0 }
+  boost = 1.0; a_eff = alpha
+  if (a_eff < 1.0) {
+    u = _nm_rng_u01(); if (u < 1e-15) { u = 1e-15 }
+    boost = exp(log(u) / a_eff); a_eff = a_eff + 1.0
+  }
+  d = a_eff - (1.0 / 3.0); c = 1.0 / sqrt(9.0 * d)
+  return _nm_rng_gamma_pre(d, c) * boost * scale
 }
 
 function _nm_rng_poisson(lam,    lim, k, p, z_val) {

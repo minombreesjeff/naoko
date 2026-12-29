@@ -37,6 +37,10 @@ source "${NAOKO_SRC_DIR}/lib/models.sh"
 readonly NAOKO_CONFIG_ENGINES="${NAOKO_SRC_DIR}/config/engines.json"
 readonly NAOKO_CONFIG_PROMPTS="${NAOKO_SRC_DIR}/config/prompts.json"
 readonly NAOKO_CONFIG_FIELDS="${NAOKO_SRC_DIR}/config/fields.tsv"
+_NAOKO_CFG_ENGINES="$(cat < "${NAOKO_CONFIG_ENGINES}")"
+_NAOKO_CFG_PROMPTS="$(cat < "${NAOKO_CONFIG_PROMPTS}")"
+_NAOKO_CFG_FIELDS="$(cat < "${NAOKO_CONFIG_FIELDS}")"
+readonly _NAOKO_CFG_ENGINES _NAOKO_CFG_PROMPTS _NAOKO_CFG_FIELDS
 
 source "${NAOKO_SRC_DIR}/frontend.sh"
 
