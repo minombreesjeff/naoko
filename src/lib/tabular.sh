@@ -98,19 +98,25 @@ function _nt_col_to_idx(ref,    i, n, c, k, acc) {
   }
   return (acc > 0) ? acc : 1
 }
-function _nt_check_xxe(ln,    chk, u, dt) {
-  chk = _NT_XTAIL ln; u = toupper(chk)
+function _nt_check_xxe(ln,    u, s, dt, lb, gt, ce, dspan) {
+  u = toupper(_NT_XTAIL ln)
   if (index(u, "<!ENTITY") > 0) { _nt_fail(5) }
-  if (index(u, "<!DOCTYPE") > 0) { _NT_INDT = 1 }
+  s = u
+  if (!_NT_INDT) {
+    dt = index(s, "<!DOCTYPE")
+    if (dt > 0) { _NT_INDT = 1; _NT_DTSUB = 0; s = substr(s, dt + 9) }
+  }
   if (_NT_INDT) {
-    if (index(u, "SYSTEM") > 0 || index(u, "PUBLIC") > 0) { _nt_fail(5) }
-    if (index(u, "[") > 0) { _NT_DTSUB = 1 }
+    lb = index(s, "["); gt = index(s, ">")
+    if (!_NT_DTSUB && lb > 0 && (gt == 0 || lb < gt)) { _NT_DTSUB = 1 }
     if (_NT_DTSUB) {
-      if (index(u, "]>") > 0) { _NT_INDT = 0; _NT_DTSUB = 0 }
+      ce = index(s, "]>")
+      if (ce > 0) { dspan = substr(s, 1, ce - 1); _NT_INDT = 0; _NT_DTSUB = 0 } else { dspan = s }
     } else {
-      dt = index(u, "<!DOCTYPE")
-      if (index(dt > 0 ? substr(u, dt + 9) : u, ">") > 0) { _NT_INDT = 0 }
+      if (gt > 0) { dspan = substr(s, 1, gt - 1); _NT_INDT = 0 } else { dspan = s }
     }
+    if (index(dspan, "SYSTEM") > 0 || index(dspan, "PUBLIC") > 0) { _nt_fail(5) }
+    if (_NT_INDT) { _NT_XTAIL = (length(s) > 64) ? substr(s, length(s) - 63) : s; return }
   }
   _NT_XTAIL = (length(ln) > 64) ? substr(ln, length(ln) - 63) : ln
 }
