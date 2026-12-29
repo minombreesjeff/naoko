@@ -515,43 +515,34 @@ naoko_merge_candidate_meta() {
 }
 
 naoko_assemble_live_batch() {
-  local work_dir="$1" stubs_tsv="$2" enr_tsv="$3" fld_opt="$4" deg_opt="$5" pdoc_opt="$6"
-  local hon_opt="$7" py_opt="$8" brd_opt="$9" gr_opt="${10}" cur_yr="${11}" user_seed="${12}"
-  local max_k="${13}" u_ua="${14}" u_ck="${15}" v_dir="${16}"
-  local manifest="${work_dir}/batch_manifest.tsv" idx=0 total_emitted=0 rem_s="${stubs_tsv}" line=""
-  : > "${manifest}"
+  local stubs_tsv="$1" enr_tsv="$2" fld_opt="$3" deg_opt="$4" pdoc_opt="$5"
+  local hon_opt="$6" py_opt="$7" brd_opt="$8" gr_opt="$9" cur_yr="${10}" user_seed="${11}"
+  local max_k="${12}" u_ua="${13}" u_ck="${14}" v_dir="${15}" live_jar="${16:-}"
+  local idx=0 rem_s="${stubs_tsv}" line=""
+  naoko_reset_batch_ram
   while [[ -n "${rem_s}" ]]; do
-    case "${rem_s}" in
-      *$'\n'*) line="${rem_s%%$'\n'*}"; rem_s="${rem_s#*$'\n'}" ;;
-      *) line="${rem_s}"; rem_s="" ;;
-    esac
+    case "${rem_s}" in *$'\n'*) line="${rem_s%%$'\n'*}"; rem_s="${rem_s#*$'\n'}" ;; *) line="${rem_s}"; rem_s="" ;; esac
     [[ -n "${line}" ]] || continue
     idx=$((idx + 1))
     naoko_core_tsv_split "${line}"
     local aid="${_NK_COLS[1]:-}" s_nm="${_NK_COLS[2]:-}" s_orc="${_NK_COLS[3]:-}"
-    local eline="" base15="" raw_w="${work_dir}/raw_works_${idx}.tsv"
-    local split_list="" rem_p="" sp_f="" sub_i=0 n_sp=1
-    if ! naoko_fetch_works_for_author "${work_dir}" "${aid}" "${raw_w}" "${u_ua}" "${u_ck}" "${v_dir}" "${s_nm}"; then
+    local eline="" base15="" split_out="" w1="" w2="" n_sp=1 sub_i=0
+    if ! naoko_fetch_works_for_author "${aid}" "${u_ua}" "${u_ck}" "${v_dir}" "${s_nm}" "${live_jar}"; then
       naoko_core_log_err "Retrieval failed while fetching works for candidate: ${aid}"
       return 1
     fi
     [[ -n "${enr_tsv}" ]] && eline="$(naoko_json_match_enrichment_row "${aid}" "${s_orc}" "${idx}" "${stubs_tsv}" "${enr_tsv}")"
     base15="$(naoko_merge_candidate_meta "${line}" "${eline}" "${fld_opt}" "${deg_opt}" "${pdoc_opt}" "${hon_opt}" "${py_opt}" "${brd_opt}" "${gr_opt}")"
-    split_list="$(naoko_model_split_chimera "${raw_w}" "${work_dir}" "cand_${idx}_p")" || return 1
-    case "${split_list}" in *$'\n'*) n_sp=2 ;; esac
-    rem_p="${split_list}"
-    while [[ -n "${rem_p}" ]]; do
-      case "${rem_p}" in
-        *$'\n'*) sp_f="${rem_p%%$'\n'*}"; rem_p="${rem_p#*$'\n'}" ;;
-        *) sp_f="${rem_p}"; rem_p="" ;;
-      esac
-      [[ -n "${sp_f}" ]] || continue
-      total_emitted=$((total_emitted + 1))
-      [[ "${total_emitted}" -le "${max_k}" ]] || break 2
+    split_out="$({ [[ -z "${_NK_FETCHED_WORKS}" ]] || printf '%s\n' "${_NK_FETCHED_WORKS}"; } | naoko_model_split_chimera "-")" || return 1
+    case $'\n'"${split_out}" in *$'\n2\t'*) n_sp=2 ;; esac
+    w1="$(printf '%s\n' "${split_out}" | LC_ALL=C awk '/^1\t/{sub(/^1\t/, ""); print}')"
+    [[ "${n_sp}" -eq 2 ]] && w2="$(printf '%s\n' "${split_out}" | LC_ALL=C awk '/^2\t/{sub(/^2\t/, ""); print}')"
+    while [[ "${sub_i}" -lt "${n_sp}" ]]; do
+      [[ "${_NK_CAND_COUNT}" -lt "${max_k}" ]] || break 2
       sub_i=$((sub_i + 1))
-      local row15="${base15}" cid="${aid}" shex=""
+      local row15="${base15}" cid="${aid}" shex="" wcur="${w1}" hcur="${_NK_FETCHED_HT}"
       if [[ "${n_sp}" -gt 1 ]]; then
-        cid="${aid}#p${sub_i}"
+        cid="${aid}#p${sub_i}"; hcur="0:0"; [[ "${sub_i}" -eq 2 ]] && wcur="${w2}"
         naoko_core_tsv_split "${base15}"
         row15="$(printf '%s\t%s [homonym-split #%d]\t%s\t%s\t%s\tauto\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
           "${cid}" "${_NK_COLS[2]:-}" "${sub_i}" "${_NK_COLS[3]:-}" "${_NK_COLS[4]:-}" "${_NK_COLS[5]:-}" \
@@ -559,44 +550,47 @@ naoko_assemble_live_batch() {
           "${_NK_COLS[12]:-}" "${_NK_COLS[13]:-}" "${_NK_COLS[14]:-}" "${_NK_COLS[15]:-}")"
       fi
       shex="$(naoko_compute_seed_hex "${cid}" "${user_seed}")"
-      printf '%s\t%s\t%s\t%s\n' "${sp_f}" "${row15}" "${cur_yr}" "${shex}" >> "${manifest}"
+      naoko_push_candidate_ram "$(printf '%s\t%s\t%s' "${row15}" "${cur_yr}" "${shex}")" "${wcur}" "${hcur}"
     done
   done
-  printf '%s\n' "${manifest}"
 }
 
 naoko_save_snapshot_bundle() {
-  local manifest_tsv="$1" dest_path="$2"
+  local dest_path="$1" idx=1 total="${_NK_CAND_COUNT:-0}" wrem="" wline="" ht=""
   {
     printf '# NAOKO_SNAPSHOT_V1\n'
-    local idx=0 line="" wpath="" mrow="" wline=""
-    while IFS= read -r line || [[ -n "${line}" ]]; do
-      [[ -n "${line}" ]] || continue
-      idx=$((idx + 1))
-      wpath="${line%%$'\t'*}"; mrow="${line#*$'\t'}"
-      printf '@CANDIDATE\t%d\t%s\n' "${idx}" "${mrow}"
-      if [[ -f "${wpath}" ]]; then
-        while IFS= read -r wline || [[ -n "${wline}" ]]; do
-          [[ -n "${wline}" ]] && printf '@WORK\t%d\t%s\n' "${idx}" "${wline}"
-        done < "${wpath}"
+    while [[ "${idx}" -le "${total}" ]]; do
+      printf '@CANDIDATE\t%d\t%s\n' "${idx}" "${_NK_CAND_META[${idx}]}"
+      ht="${_NK_CAND_HT[${idx}]:-0:0}"
+      if [[ -n "${ht}" && "${ht}" != "0:0" ]]; then
+        printf '# @HT_STRATA\t%d\t%s\n' "${idx}" "${ht}"
       fi
-    done < "${manifest_tsv}"
-  } | naoko_core_atomic_write "${dest_path}" 0600
+      wrem="${_NK_CAND_WORKS[${idx}]:-}"
+      while [[ -n "${wrem}" ]]; do
+        case "${wrem}" in *$'\n'*) wline="${wrem%%$'\n'*}"; wrem="${wrem#*$'\n'}" ;; *) wline="${wrem}"; wrem="" ;; esac
+        [[ -n "${wline}" ]] && printf '@WORK\t%d\t%s\n' "${idx}" "${wline}"
+      done
+      idx=$((idx + 1))
+    done
+  } | naoko_core_write_export_file "${dest_path}" 0600
 }
 
 readonly _NAOKO_AWK_LOAD_SNAPSHOT='
 function _nsn_fail(c) { err_code = c; exit c }
-BEGIN { wdir = ENVIRON["_NK_WDIR"]; err_code = 0; n_cand = 0; max_i = 0 }
+BEGIN { err_code = 0; n_cand = 0; max_i = 0 }
+$1 == "# @HT_STRATA" && NF == 3 && $2 ~ /^[0-9]+$/ && length($2) <= 4 && $3 ~ /^[0-9]+:[0-9]+$/ {
+  idx = $2 + 0
+  if (idx >= 1 && idx <= max_c && (idx in C_META)) { C_HT[idx] = $3 }
+  next
+}
 /^[[:space:]]*(#|$)/ { next }
 $1 == "@CANDIDATE" {
   if (NF != 19 || $2 !~ /^[0-9]+$/ || length($2) > 4) { _nsn_fail(2) }
   idx = $2 + 0
   if (idx < 1 || idx > max_c || (idx in C_META)) { _nsn_fail(2) }
-  wf = wdir "/snap_w_" idx ".tsv"
-  printf "" > wf; close(wf)
   mrow = $3
   for (i = 4; i <= 19; i++) { mrow = mrow "\t" $i }
-  C_META[idx] = mrow; C_WF[idx] = wf; W_CNT[idx] = 0; n_cand++
+  C_META[idx] = mrow; C_HT[idx] = "0:0"; W_CNT[idx] = 0; n_cand++
   if (idx > max_i) { max_i = idx }
   next
 }
@@ -606,9 +600,9 @@ $1 == "@WORK" {
   if (idx < 1 || idx > max_c || !(idx in C_META)) { _nsn_fail(2) }
   W_CNT[idx]++
   if (W_CNT[idx] > max_w) { _nsn_fail(3) }
-  wf = C_WF[idx]; wrow = $3
+  wrow = $3
   for (i = 4; i <= 11; i++) { wrow = wrow "\t" $i }
-  print wrow >> wf; close(wf)
+  C_WK[idx SUBSEP W_CNT[idx]] = wrow
   next
 }
 { _nsn_fail(2) }
@@ -618,8 +612,10 @@ END {
   emitted = 0
   for (i = 1; i <= max_i; i++) {
     if (i in C_META) {
-      print C_WF[i] "\t" C_META[i]
       emitted++
+      printf "M\t%d\t%s\n", emitted, C_META[i]
+      printf "H\t%d\t%s\n", emitted, C_HT[i]
+      for (k = 1; k <= W_CNT[i]; k++) { printf "W\t%d\t%s\n", emitted, C_WK[i SUBSEP k] }
       if (lim > 0 && emitted >= lim) { break }
     }
   }
@@ -627,107 +623,114 @@ END {
 '
 
 naoko_load_snapshot_bundle() {
-  local snap_path="$1" work_dir="$2" user_seed="$3" max_k="${4:-${NAOKO_MODEL_MAX_CANDIDATES}}"
+  local snap_path="$1" user_seed="$2" max_k="${3:-${NAOKO_MODEL_MAX_CANDIDATES}}"
   naoko_tab_check_file_bounds "${snap_path}" || return 1
-  local hdr="" manifest="${work_dir}/snap_manifest.tsv"
+  local hdr="" parsed="" rem="" line="" tag="" rest="" k=0 payload="" mr16="" sh=""
   hdr="$(naoko_tab_read_clean "${snap_path}" 256 1 || true)"
   hdr="${hdr%$'\n'}"; hdr="${hdr%$'\r'}"
   [[ "${hdr}" == "# NAOKO_SNAPSHOT_V1" ]] || {
     naoko_core_log_err "Invalid snapshot header in ${snap_path}"
     return 1
   }
-  if ! naoko_tab_read_clean "${snap_path}" "${NAOKO_TAB_MAX_BYTES}" 0 \
-    | _NK_WDIR="${work_dir}" LC_ALL=C awk -F '\t' \
+  if ! parsed="$(naoko_tab_read_clean "${snap_path}" "${NAOKO_TAB_MAX_BYTES}" 0 \
+    | LC_ALL=C awk -F '\t' \
       -v max_c="${NAOKO_MODEL_MAX_CANDIDATES}" -v max_w="${NAOKO_MODEL_MAX_WORKS}" -v lim="${max_k}" \
-      "${_NAOKO_AWK_LOAD_SNAPSHOT}" > "${manifest}"; then
+      "${_NAOKO_AWK_LOAD_SNAPSHOT}")"; then
     naoko_core_log_err "Corrupt or out-of-bounds snapshot bundle in ${snap_path}"
     return 1
   fi
-  if [[ -n "${user_seed}" ]]; then
-    local patched="${work_dir}/snap_manifest_seeded.tsv" line="" wp="" mr="" mr16="" sh=""
-    : > "${patched}"
-    while IFS= read -r line || [[ -n "${line}" ]]; do
-      [[ -n "${line}" ]] || continue
-      wp="${line%%$'\t'*}"; mr="${line#*$'\t'}"
-      mr16="${mr%$'\t'*}"
-      naoko_core_tsv_split "${mr}"
-      sh="$(naoko_compute_seed_hex "${_NK_COLS[1]:-}" "${user_seed}" "${_NK_COLS[2]:-}")" || return 1
-      printf '%s\t%s\t%s\n' "${wp}" "${mr16}" "${sh}" >> "${patched}"
-    done < "${manifest}"
-    manifest="${patched}"
-  fi
-  printf '%s\n' "${manifest}"
+  naoko_reset_batch_ram
+  rem="${parsed}"
+  while [[ -n "${rem}" ]]; do
+    case "${rem}" in *$'\n'*) line="${rem%%$'\n'*}"; rem="${rem#*$'\n'}" ;; *) line="${rem}"; rem="" ;; esac
+    [[ -n "${line}" ]] || continue
+    tag="${line%%$'\t'*}"; rest="${line#*$'\t'}"
+    k="${rest%%$'\t'*}"; payload="${rest#*$'\t'}"
+    case "${tag}" in
+      M)
+        if [[ -n "${user_seed}" ]]; then
+          mr16="${payload%$'\t'*}"; naoko_core_tsv_split "${payload}"
+          sh="$(naoko_compute_seed_hex "${_NK_COLS[1]:-}" "${user_seed}" "${_NK_COLS[2]:-}")" || return 1
+          payload="${mr16}"$'\t'"${sh}"
+        fi
+        _NK_CAND_COUNT="${k}"; _NK_CAND_META[${k}]="${payload}"; _NK_CAND_WORKS[${k}]=""; _NK_CAND_HT[${k}]="0:0" ;;
+      H) _NK_CAND_HT[${k}]="${payload}" ;;
+      W) _NK_CAND_WORKS[${k}]="${_NK_CAND_WORKS[${k}]:+${_NK_CAND_WORKS[${k}]}$'\n'}${payload}" ;;
+    esac
+  done
 }
 
 naoko_build_file_batch() {
-  local work_dir="$1" fpath="$2" name_q="$3" orcid_q="$4" aff_q="$5" cc_q="$6" fld_q="$7"
-  local deg_q="$8" pdoc_q="$9" hon_q="${10}" py_q="${11}" brd_q="${12}" gr_q="${13}" cur_yr="${14}" user_seed="${15}" max_k="${16}"
-  local disp_name="${name_q:-Local Subject}" surname=""
+  local fpath="$1" name_q="$2" orcid_q="$3" aff_q="$4" cc_q="$5" fld_q="$6"
+  local deg_q="$7" pdoc_q="$8" hon_q="$9" py_q="${10}" brd_q="${11}" gr_q="${12}" cur_yr="${13}" user_seed="${14}" max_k="${15}"
+  local disp_name="${name_q:-Local Subject}" surname="" ingested="" split_out="" w1="" w2="" n_sp=1 sub_i=0
   if [[ -n "${name_q}" ]]; then
     surname="$(printf '%s' "${name_q}" | LC_ALL=C awk '{print $NF}')"
   fi
-  local ingested="${work_dir}/file_works.tsv" manifest="${work_dir}/file_manifest.tsv"
-  naoko_tab_ingest_works "${fpath}" "${surname}" "${work_dir}" > "${ingested}" || return 1
-  : > "${manifest}"
-  local split_list="" rem_p="" sp_f="" sub_i=0 n_sp=1
-  split_list="$(naoko_model_split_chimera "${ingested}" "${work_dir}" "local_p")" || return 1
-  case "${split_list}" in *$'\n'*) n_sp=2 ;; esac
-  rem_p="${split_list}"
-  while [[ -n "${rem_p}" ]]; do
-    case "${rem_p}" in
-      *$'\n'*) sp_f="${rem_p%%$'\n'*}"; rem_p="${rem_p#*$'\n'}" ;;
-      *) sp_f="${rem_p}"; rem_p="" ;;
-    esac
-    [[ -n "${sp_f}" ]] || continue
+  ingested="$(naoko_tab_ingest_works "${fpath}" "${surname}")" || return 1
+  naoko_reset_batch_ram
+  split_out="$({ [[ -z "${ingested}" ]] || printf '%s\n' "${ingested}"; } | naoko_model_split_chimera "-")" || return 1
+  case $'\n'"${split_out}" in *$'\n2\t'*) n_sp=2 ;; esac
+  w1="$(printf '%s\n' "${split_out}" | LC_ALL=C awk '/^1\t/{sub(/^1\t/, ""); print}')"
+  [[ "${n_sp}" -eq 2 ]] && w2="$(printf '%s\n' "${split_out}" | LC_ALL=C awk '/^2\t/{sub(/^2\t/, ""); print}')"
+  while [[ "${sub_i}" -lt "${n_sp}" ]]; do
     sub_i=$((sub_i + 1))
     [[ "${sub_i}" -le "${max_k}" ]] || break
-    local cid="local_${sub_i}" cname="${disp_name}" shex=""
-    [[ "${n_sp}" -gt 1 ]] && cname="${disp_name} [homonym-split #${sub_i}]"
+    local cid="local_${sub_i}" cname="${disp_name}" shex="" wcur="${w1}" mrow=""
+    if [[ "${n_sp}" -gt 1 ]]; then
+      cname="${disp_name} [homonym-split #${sub_i}]"
+      [[ "${sub_i}" -eq 2 ]] && wcur="${w2}"
+    fi
     shex="$(naoko_compute_seed_hex "${cid}" "${user_seed}" "${cname}")"
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\tunknown\t%s\t%s\t%s\t%s\t%s\tunknown\t%s\t1.00\t%s\t%s\n' \
-      "${sp_f}" "${cid}" "${cname}" "${orcid_q:-unknown}" "${aff_q:-Local File}" "${cc_q:-unknown}" \
+    mrow="$(printf '%s\t%s\t%s\t%s\t%s\t%s\tunknown\t%s\t%s\t%s\t%s\t%s\tunknown\t%s\t1.00\t%s\t%s' \
+      "${cid}" "${cname}" "${orcid_q:-unknown}" "${aff_q:-Local File}" "${cc_q:-unknown}" \
       "${fld_q:-auto}" "${deg_q:-unknown}" "${pdoc_q:-unknown}" "${hon_q:-unknown}" \
-      "${py_q:--1}" "${brd_q:-none}" "${gr_q:-0}" "${cur_yr}" "${shex}" >> "${manifest}"
+      "${py_q:--1}" "${brd_q:-none}" "${gr_q:-0}" "${cur_yr}" "${shex}")"
+    naoko_push_candidate_ram "${mrow}" "${wcur}" "0:0"
   done
-  printf '%s\n' "${manifest}"
 }
 
 naoko_emit_final_output() {
-  local fmt="$1" reports_file="$2"
+  local fmt="$1" reports_file="${2:--}"
   local color_on=0
   if [[ -z "${NO_COLOR:-}" && "${TERM:-dumb}" != "dumb" && -t 1 ]]; then color_on=1; fi
+  if [[ "${reports_file}" != "-" ]]; then
+    naoko_emit_final_output "${fmt}" "-" < "${reports_file}"
+    return $?
+  fi
   case "${fmt}" in
-    text) naoko_core_render_text_reports "${color_on}" < "${reports_file}" ;;
-    json|csv|tsv|xml) naoko_tab_export_reports "${fmt}" < "${reports_file}" ;;
+    text) naoko_core_render_text_reports "${color_on}" ;;
+    json|csv|tsv|xml) naoko_tab_export_reports "${fmt}" ;;
     *) return 1 ;;
   esac
 }
 
 naoko_run_pipeline() {
-  local work_dir="$1" from_snap="$2" from_file="$3" save_snap="$4" no_llm="$5" forced_eng="$6"
-  local name_q="$7" orcid_q="$8" oa_q="$9" aff_q="${10}" cc_q="${11}" fld_q="${12}"
-  local deg_q="${13}" pdoc_q="${14}" hon_q="${15}" py_q="${16}" brd_q="${17}" gr_q="${18}"
-  local years_t="${19}" max_k="${20}" mc_runs="${21}" user_seed="${22}" fmt="${23}"
-  local quiet="${24}" browser_on="${25}" u_ua="${26}" u_ck="${27}" v_dir="${28}" snap_k="${29:-${NAOKO_MODEL_MAX_CANDIDATES}}"
+  local from_snap="$1" from_file="$2" save_snap="$3" no_llm="$4" forced_eng="$5"
+  local name_q="$6" orcid_q="$7" oa_q="$8" aff_q="$9" cc_q="${10}" fld_q="${11}"
+  local deg_q="${12}" pdoc_q="${13}" hon_q="${14}" py_q="${15}" brd_q="${16}" gr_q="${17}"
+  local years_t="${18}" max_k="${19}" mc_runs="${20}" user_seed="${21}" fmt="${22}"
+  local quiet="${23}" browser_on="${24}" u_ua="${25}" u_ck="${26}" v_dir="${27}" snap_k="${28:-${NAOKO_MODEL_MAX_CANDIDATES}}"
 
-  local cur_yr="" manifest="" stubs_tsv="" enr_tsv="" reports_f="${work_dir}/reports.tsv"
+  local cur_yr="" stubs_tsv="" enr_tsv="" reports_tsv="" live_jar="${_NK_LIVE_COOKIE_JAR}"
+  local f_src="${NAOKO_CONFIG_FIELDS:-@ram}" e_src="${NAOKO_CONFIG_ENGINES:-@ram}"
   cur_yr="$(naoko_core_current_year)"
 
   if [[ -n "${from_snap}" ]]; then
     [[ "${quiet}" == "1" ]] || naoko_core_log_info "Loading deterministic snapshot ${from_snap}..."
-    manifest="$(naoko_load_snapshot_bundle "${from_snap}" "${work_dir}" "${user_seed}" "${snap_k}")" || return "${NAOKO_EXIT_RUNTIME}"
+    naoko_load_snapshot_bundle "${from_snap}" "${user_seed}" "${snap_k}" || return "${NAOKO_EXIT_RUNTIME}"
   elif [[ -n "${from_file}" ]]; then
     [[ "${quiet}" == "1" ]] || naoko_core_log_info "Ingesting local works from ${from_file}..."
-    manifest="$(naoko_build_file_batch "${work_dir}" "${from_file}" "${name_q}" "${orcid_q}" "${aff_q}" \
-      "${cc_q}" "${fld_q}" "${deg_q}" "${pdoc_q}" "${hon_q}" "${py_q}" "${brd_q}" "${gr_q}" "${cur_yr}" "${user_seed}" "${max_k}")" || return "${NAOKO_EXIT_RUNTIME}"
+    naoko_build_file_batch "${from_file}" "${name_q}" "${orcid_q}" "${aff_q}" \
+      "${cc_q}" "${fld_q}" "${deg_q}" "${pdoc_q}" "${hon_q}" "${py_q}" "${brd_q}" "${gr_q}" "${cur_yr}" "${user_seed}" "${max_k}" || return "${NAOKO_EXIT_RUNTIME}"
   else
-    if [[ -n "${u_ck}" && "${browser_on}" != "1" && "${quiet}" != "1" ]]; then
+    if [[ ( -n "${u_ck}" || -n "${live_jar}" ) && "${browser_on}" != "1" && "${quiet}" != "1" ]]; then
       naoko_core_log_warn "Cookies loaded without --enable-browser-engines; keyless HTML engines remain disabled."
     fi
-    naoko_http_prime_runtime "${NAOKO_CONFIG_ENGINES}" || return "${NAOKO_EXIT_RUNTIME}"
+    naoko_http_prime_runtime "${e_src}" || return "${NAOKO_EXIT_RUNTIME}"
     [[ "${quiet}" == "1" ]] || naoko_core_log_info "Querying bibliometric engines (max_candidates=${max_k})..."
     local disc_rc=0
-    stubs_tsv="$(naoko_discover_stubs "${work_dir}" "${name_q}" "${orcid_q}" "${oa_q}" "${aff_q}" "${cc_q}" "${max_k}" "${browser_on}" "${u_ua}" "${u_ck}" "${v_dir}")" || disc_rc=$?
+    stubs_tsv="$(naoko_discover_stubs "${name_q}" "${orcid_q}" "${oa_q}" "${aff_q}" "${cc_q}" "${max_k}" "${browser_on}" "${u_ua}" "${u_ck}" "${v_dir}" "${live_jar}")" || disc_rc=$?
     if [[ -z "${stubs_tsv}" ]]; then
       if [[ "${disc_rc}" -eq "${NAOKO_DISC_NO_MATCH}" ]]; then
         naoko_core_log_info "Thank God I'm not on that one."
@@ -738,19 +741,19 @@ naoko_run_pipeline() {
     fi
     if [[ "${no_llm}" != "1" ]]; then
       local q_label="${name_q:-${orcid_q:-${oa_q}}}"
-      enr_tsv="$(naoko_try_llm_enrichment "${work_dir}" "${forced_eng}" "${q_label}" "${max_k}" "${orcid_q}" "${aff_q}" "${fld_q}" "${stubs_tsv}" "${browser_on}" "${u_ua}" "${u_ck}" "${v_dir}" || true)"
+      enr_tsv="$(naoko_try_llm_enrichment "${forced_eng}" "${q_label}" "${max_k}" "${orcid_q}" "${aff_q}" "${fld_q}" "${stubs_tsv}" "${browser_on}" "${u_ua}" "${u_ck}" "${v_dir}" "${live_jar}" || true)"
     fi
-    manifest="$(naoko_assemble_live_batch "${work_dir}" "${stubs_tsv}" "${enr_tsv}" "${fld_q}" "${deg_q}" "${pdoc_q}" \
-      "${hon_q}" "${py_q}" "${brd_q}" "${gr_q}" "${cur_yr}" "${user_seed}" "${max_k}" "${u_ua}" "${u_ck}" "${v_dir}")" || return "${NAOKO_EXIT_RUNTIME}"
+    naoko_assemble_live_batch "${stubs_tsv}" "${enr_tsv}" "${fld_q}" "${deg_q}" "${pdoc_q}" \
+      "${hon_q}" "${py_q}" "${brd_q}" "${gr_q}" "${cur_yr}" "${user_seed}" "${max_k}" "${u_ua}" "${u_ck}" "${v_dir}" "${live_jar}" || return "${NAOKO_EXIT_RUNTIME}"
   fi
 
   if [[ -n "${save_snap}" ]]; then
-    naoko_save_snapshot_bundle "${manifest}" "${save_snap}" || return "${NAOKO_EXIT_RUNTIME}"
+    naoko_save_snapshot_bundle "${save_snap}" || return "${NAOKO_EXIT_RUNTIME}"
     [[ "${quiet}" == "1" ]] || naoko_core_log_info "Saved deterministic snapshot to ${save_snap}"
   fi
 
-  naoko_model_evaluate_batch "${NAOKO_CONFIG_FIELDS}" "${manifest}" "${years_t}" "${mc_runs}" > "${reports_f}" || return "${NAOKO_EXIT_RUNTIME}"
-  naoko_emit_final_output "${fmt}" "${reports_f}" || return "${NAOKO_EXIT_RUNTIME}"
+  reports_tsv="$(naoko_model_evaluate_batch "${f_src}" "@ram" "${years_t}" "${mc_runs}")" || return "${NAOKO_EXIT_RUNTIME}"
+  { [[ -z "${reports_tsv}" ]] || printf '%s\n' "${reports_tsv}"; } | naoko_emit_final_output "${fmt}" "-" || return "${NAOKO_EXIT_RUNTIME}"
   return "${NAOKO_EXIT_OK}"
 }
 
@@ -853,13 +856,12 @@ naoko_main() {
   done
   [[ -n "${name_q}" || -z "${pos_name}" ]] || name_q="$(naoko_parse_validated_opt "--name" 2 "${pos_name}")" || return "${NAOKO_EXIT_USAGE}"
   naoko_validate_cli_mode "${fmt}" "${from_snap}" "${from_file}" "${name_q}" "${orcid_q}" "${oa_q}" || return "$?"
-  _NAOKO_RUNTIME_CLEANED=0
+  _NAOKO_RUNTIME_CLEANED=0; _NK_LIVE_COOKIE_JAR=""
   trap 'naoko_cleanup_trap' EXIT; trap 'naoko_cleanup_trap; exit 130' INT; trap 'naoko_cleanup_trap; exit 143' TERM
-  _NAOKO_RUNTIME_TMPDIR="$(naoko_core_mktemp_dir)" || return "${NAOKO_EXIT_RUNTIME}"
   if [[ -n "${from_browser}" ]]; then
-    u_ck="$(naoko_cook_wire "${from_browser}" "${_NAOKO_RUNTIME_TMPDIR}" "${quiet}" "${u_ck}")" || { ck_rc=$?; return "${ck_rc}"; }
+    _NK_LIVE_COOKIE_JAR="$(naoko_cook_wire "${from_browser}" "-" "${quiet}" "${u_ck}")" || { ck_rc=$?; return "${ck_rc}"; }
   fi
-  naoko_run_pipeline "${_NAOKO_RUNTIME_TMPDIR}" "${from_snap}" "${from_file}" "${save_snap}" "${no_llm}" \
+  naoko_run_pipeline "${from_snap}" "${from_file}" "${save_snap}" "${no_llm}" \
     "${forced_eng}" "${name_q}" "${orcid_q}" "${oa_q}" "${aff_q}" "${cc_q}" "${fld_q}" \
     "${deg_q}" "${pdoc_q}" "${hon_q}" "${py_q}" "${brd_q}" "${gr_q}" \
     "${years_t}" "${max_k}" "${mc_runs}" "${user_seed}" "${fmt}" "${quiet}" "${browser_on}" "${u_ua}" "${u_ck}" "${v_dir}" "${snap_k}"
