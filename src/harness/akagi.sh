@@ -1664,29 +1664,59 @@ akagi_suite_phase4_parallel() {
     "$([[ "${o_j8}" == "${o_j1}" && "${p620_4}" == "${p620_1}" ]] && printf 'ok' || printf 'bad')" "ok"
 }
 
+akagi_p4_silent_sleep() {
+  sleep 0.24
+  [[ "$1" -eq 2 && "${AK_FAIL_2:-0}" == "1" ]] && return 1
+  printf 'ok_%s\n' "$1"
+}
+
 akagi_suite_phase4_ui() {
-  local wdir="$1" esc="" tty_c="" tty_nc="" ntty="" asc="" asc_ok="bad" q_out=""
-  esc="$(printf '\033')"
+  local wdir="$1" esc="" br_pfx="" ok_u="" er_u="" tty_c="" fl_out="" fl_chk=""
+  esc="$(printf '\033')"; br_pfx="$(printf '\342\240')"
+  ok_u="$(printf '\342\234\224')"; er_u="$(printf '\342\234\230')"
   tty_c="$( ( LC_ALL="" LC_CTYPE="" LANG="en_US.UTF-8" NAOKO_UI_FORCE_TTY=1 NO_COLOR=""
-    naoko_ui_init 0
-    naoko_ui_phase "Searching graphs sk-secret-999"
-    naoko_ui_bottle_start 2 "Alex Mercer" "Elena Rostova"
-    naoko_ui_bottle_update 1 50 "OpenAlex p1/2"
+    naoko_ui_init 0; naoko_ui_phase "Searching graphs sk-secret-999"
+    _UI_DET_PRESET[1]=1; _UI_DET_PRESET[2]=0
+    naoko_ui_bottle_start 2 "Alex Mercer" "Web search"
+    naoko_ui_bottle_update 1 50 "MC: 3000 runs"; naoko_ui_mark_lane_done 2 0
     naoko_ui_bottle_finish 1 ) 2>&1 )"
   case "${tty_c}" in
-    *sk-secret-999*) akagi_fail "TTY bottle UI redacts secrets (S4)" "${tty_c}" ;;
-    *"${esc}[1;34m==>"*"${esc}[?25l"*"########################"*"100.0%"*"${esc}[?25h"*)
-      akagi_ok "TTY bottle UI renders color ==>, ### bar, 100.0% & cursor hide/restore" ;;
-    *) akagi_fail "TTY bottle UI color/cursor sequence mismatch" "${tty_c}" ;;
+    *sk-secret-999*) akagi_fail "TTY UI redacts secrets (S4)" "${tty_c}" ;;
+    *"${esc}[1;34m==>"*"${esc}[?25l"*"############>"*"50.0%"*"${esc}[1;32m${ok_u}"*"########################"*"100.0%"*"${esc}[1;31m${er_u}"*"${esc}[?25h"*)
+      akagi_ok "TTY UI renders ###>--- arrow, green checkmark on ok & red ballot X on error" ;;
+    *) akagi_fail "TTY UI arrow / green-check / red-cross mismatch" "${tty_c}" ;;
   esac
 
+  fl_out="$( ( LC_ALL="" LC_CTYPE="" LANG="en_US.UTF-8" NAOKO_UI_FORCE_TTY=1 NO_COLOR="" AK_FAIL_2=1
+    naoko_ui_init 0; naoko_parallel_reset
+    _NP_TASK_LABEL[1]="DetTask"; _NP_TASK_DET[1]=1; _NP_TASK_LABEL[2]="IndetTask"; _NP_TASK_DET[2]=0
+    naoko_parallel_run_pool 2 2 akagi_p4_silent_sleep 0 1 0 >/dev/null ) 2>&1 )"
+  fl_chk="$(_AK_FL="${fl_out}" _AK_BP="${br_pfx}" _AK_OK="${ok_u}" _AK_ER="${er_u}" LC_ALL=C awk 'BEGIN {
+    s = ENVIRON["_AK_FL"]; bp = ENVIRON["_AK_BP"]; ok = ENVIRON["_AK_OK"]; er = ENVIRON["_AK_ER"]
+    n = split(s, L, "\n"); ind_leak = 0; n_sp = 0
+    for (i = 1; i <= n; i++) {
+      p = index(L[i], bp); if (p > 0) { sp[substr(L[i], p, 3)] = 1 }
+      if (index(L[i], "IndetTask") > 0 && (index(L[i], ">---") > 0 || index(L[i], ".0%") > 0)) { ind_leak = 1 }
+    }
+    for (k in sp) { n_sp++ }
+    fin_br = (n >= 3 && (index(L[n], bp) > 0 || index(L[n - 1], bp) > 0 || index(L[n - 2], bp) > 0)) ? 1 : 0
+    fin_marks = (n >= 3 && index(L[n - 2], ok) > 0 && index(L[n - 1], er) > 0) ? 1 : 0
+    printf "%d:%d:%d:%d", (n_sp >= 3 ? 1 : 0), ind_leak, fin_br, fin_marks
+  }' </dev/null)"
+  akagi_assert_eq "fluid 80ms Braille ticker spins independently, omits arrow on det=0 & lands green/red marks" \
+    "${fl_chk}" "1:0:0:1"
+  akagi_suite_phase4_ui_modes "${wdir}" "${esc}" "${br_pfx}" "${ok_u}"
+}
+
+akagi_suite_phase4_ui_modes() {
+  local wdir="$1" esc="$2" br_pfx="$3" ok_u="$4" tty_nc="" ntty="" asc_ok="bad" asc="" asc_e="" q_out=""
   tty_nc="$( ( LC_ALL="" LC_CTYPE="" LANG="en_US.UTF-8" NAOKO_UI_FORCE_TTY=1 NO_COLOR=1
     naoko_ui_init 0; naoko_ui_phase "Plain Header"
     naoko_ui_bottle_start 1 "Alex Mercer"; naoko_ui_bottle_finish 1 ) 2>&1 )"
   case "${tty_nc}" in
-    *"${esc}[1;34m"*|*"${esc}[1;32m"*) akagi_fail "TTY NO_COLOR omits SGR color codes (C4)" "${tty_nc}" ;;
-    *"==> Plain Header"*"######################## 100.0%"*"${esc}[?25h"*)
-      akagi_ok "TTY NO_COLOR preserves ==> header, ### bar & cursor restore without SGR colors" ;;
+    *"${esc}[1;34m"*|*"${esc}[1;32m"*|*"${esc}[1;31m"*) akagi_fail "TTY NO_COLOR omits SGR color codes (C4)" "${tty_nc}" ;;
+    *"==> Plain Header"*">-----------------------   0.0%"*"  ${ok_u} Alex Mercer          ######################## 100.0%"*"${esc}[?25h"*)
+      akagi_ok "TTY NO_COLOR preserves ==> header, >--- arrow, UTF-8 checkmark & cursor restore" ;;
     *) akagi_fail "TTY NO_COLOR rendering mismatch" "${tty_nc}" ;;
   esac
 
@@ -1694,18 +1724,18 @@ akagi_suite_phase4_ui() {
     NAOKO_HTTP_FAST_TEST=1 NAOKO_CURRENT_YEAR=2026 NO_COLOR="" \
     bash "${NAOKO_BIN}" "Alex Mercer" --no-llm --years 8 --mc-runs 100 -j4 2>&1 >/dev/null || true)"
   case "${ntty}" in
-    *"${esc}"*|*$'\r'*) akagi_fail "non-TTY stderr omits ANSI escapes & CR" "${ntty}" ;;
-    *"==> Searching bibliometric graphs"*'==> Pouring candidate works'*'==> Running seeded Q-Monte Carlo'*'100.0% [MC: done]'*)
-      akagi_ok "non-TTY stderr emits deterministic ==> phase headers & 100.0% bottle lines" ;;
+    *"${esc}"*|*$'\r'*|*"${br_pfx}"*) akagi_fail "non-TTY stderr omits ANSI escapes, CR & Braille" "${ntty}" ;;
+    *"==> Searching bibliometric graphs"*"  ${ok_u} Bibliometric graph   [done]"*'==> Pouring candidate works'*'==> Running seeded Q-Monte Carlo'*"  ${ok_u} Alex Mercer          ######################## 100.0% [MC: done]"*)
+      akagi_ok "non-TTY stderr emits ==> headers, Braille-free checkmark completion & 100.0% bottle lines" ;;
     *) akagi_fail "non-TTY stderr bottle output mismatch" "${ntty}" ;;
   esac
 
-  asc="$( ( LC_ALL=C NAOKO_UI_ASCII_ONLY=1; naoko_ui_init 0; naoko_ui_bottle_start 1 "Paul Dirac"; naoko_ui_bottle_finish 1 ) 2>&1 )"
+  asc="$( ( LC_ALL=C NAOKO_UI_ASCII_ONLY=1 NAOKO_UI_FORCE_TTY=1 NO_COLOR=1; naoko_ui_init 0; naoko_ui_bottle_start 1 "Paul Dirac"; naoko_ui_bottle_finish 1 ) 2>&1 )"
+  asc_e="$( ( LC_ALL=C NAOKO_UI_ASCII_ONLY=1 NAOKO_UI_FORCE_TTY=1 NO_COLOR=1; naoko_ui_init 0; naoko_ui_bottle_start 1 "Paul Dirac"; naoko_ui_bottle_finish 0 ) 2>&1 )"
   q_out="$( ( NAOKO_UI_FORCE_TTY=1; naoko_ui_init 1; naoko_ui_phase "Silent"; naoko_ui_bottle_start 1 "Dirac"; naoko_ui_bottle_finish 1 ) 2>&1 )"
-  case "${asc}" in *"[OK] Paul Dirac"*) asc_ok="ok" ;; esac
-  akagi_assert_eq "non-UTF-8 ASCII [OK] fallback & -q complete silence" "${asc_ok}:${q_out}" "ok:"
+  case "${asc}|${asc_e}" in *"  / Paul Dirac           >---"*"  + Paul Dirac           ######################## 100.0%"*"|"*">---"*"  x Paul Dirac           >---"*) asc_ok="ok" ;; esac
+  akagi_assert_eq "non-UTF-8 ASCII spinner + (+/x) ok/err marks & -q complete silence" "${asc_ok}:${q_out}" "ok:"
 }
-
 akagi_assert_safe_wdir() {
   local d="${1:-}"
   [[ -n "${d}" && "${d}" == "${_AKAGI_TMP}" && "${d}" != "/" && "${d}" != "${REPO_ROOT}" ]] || exit 1

@@ -542,27 +542,34 @@ naoko_has_llm_provider() {
 }
 
 naoko_tier1_pool_task() {
-  local tid="$1"
+  local tid="$1" rc=0
   if [[ "${tid}" -eq 1 ]]; then
+    naoko_parallel_status 1 10 "OpenAlex / S2"
     naoko_discover_stubs "${_NK_P_NAME}" "${_NK_P_ORC}" "${_NK_P_OA}" "${_NK_P_AFF}" \
-      "${_NK_P_CC}" "${_NK_P_MAXK}" "${_NK_P_BRW}" "${_NK_P_UA}" "${_NK_P_CK}" "${_NK_P_VDIR}" "${_NK_P_JAR}"
-    return $?
+      "${_NK_P_CC}" "${_NK_P_MAXK}" "${_NK_P_BRW}" "${_NK_P_UA}" "${_NK_P_CK}" "${_NK_P_VDIR}" "${_NK_P_JAR}" || rc=$?
+    if [[ "${rc}" -eq 0 ]]; then naoko_parallel_status 1 100 "done"; fi
+    return "${rc}"
   fi
+  naoko_parallel_status 2 10 "web search"
   naoko_collect_web_snippets "${_NK_P_NAME}" "${_NK_P_ORC}" "${_NK_P_AFF}" "${_NK_P_FLD}" \
     "${_NK_P_BRW}" "${_NK_P_UA}" "${_NK_P_CK}" "${_NK_P_VDIR}" "${_NK_P_JAR}" || true
+  naoko_parallel_status 2 100 "done"
 }
 
 naoko_run_tier1_discovery() {
-  local j_http="$1" pace_on="$2" no_llm="$3" forced_eng="$4" rc=0
+  local j_http="$1" pace_on="$2" no_llm="$3" forced_eng="$4" show_ui="${5:-0}" rc=0 n_t1=1
   _NK_T1_STUBS=""; _NK_T1_SNIPS=""; _NK_T1_SNIPS_DONE=0
-  if [[ -n "${_NAOKO_PARALLEL_SH_LOADED:-}" && "${j_http}" -ge 2 && -n "${_NK_P_NAME}" ]] \
-     && naoko_has_llm_provider "${no_llm}" "${forced_eng}" \
-     && naoko_has_snippet_provider "${_NK_P_BRW}"; then
+  if [[ -n "${_NAOKO_PARALLEL_SH_LOADED:-}" ]]; then
     naoko_parallel_reset
-    _NP_TASK_WEIGHT[1]=100; _NP_TASK_LABEL[1]="Bibliometric graph"
-    _NP_TASK_WEIGHT[2]=80;  _NP_TASK_LABEL[2]="Web CV snippets"
-    if naoko_parallel_run_pool "${j_http}" 2 naoko_tier1_pool_task "${pace_on}" 0 0; then
-      _NK_T1_STUBS="${_NP_OUT[1]:-}"; _NK_T1_SNIPS="${_NP_OUT[2]:-}"; _NK_T1_SNIPS_DONE=1
+    _NP_TASK_WEIGHT[1]=100; _NP_TASK_LABEL[1]="Bibliometric graph"; _NP_TASK_DET[1]=0
+    if [[ "${j_http}" -ge 2 && -n "${_NK_P_NAME}" ]] \
+       && naoko_has_llm_provider "${no_llm}" "${forced_eng}" \
+       && naoko_has_snippet_provider "${_NK_P_BRW}"; then
+      n_t1=2; _NP_TASK_WEIGHT[2]=80; _NP_TASK_LABEL[2]="Web CV snippets"; _NP_TASK_DET[2]=0
+    fi
+    if naoko_parallel_run_pool "${j_http}" "${n_t1}" naoko_tier1_pool_task "${pace_on}" "${show_ui}" 0; then
+      _NK_T1_STUBS="${_NP_OUT[1]:-}"
+      if [[ "${n_t1}" -eq 2 ]]; then _NK_T1_SNIPS="${_NP_OUT[2]:-}"; _NK_T1_SNIPS_DONE=1; fi
       return "${_NP_RC[1]:-1}"
     fi
   fi
@@ -583,7 +590,7 @@ naoko_parse_meta_line() {
 naoko_add_tier2_task() {
   _NK_T2_N=$((_NK_T2_N + 1))
   _NK_T2_KIND[${_NK_T2_N}]="$1"; _NK_T2_CAND[${_NK_T2_N}]="$2"; _NK_T2_PAGE[${_NK_T2_N}]="$3"
-  _NP_TASK_WEIGHT[${_NK_T2_N}]="$4"; _NP_TASK_LABEL[${_NK_T2_N}]="$5"; _NP_TASK_SERIAL[${_NK_T2_N}]="${6:-}"
+  _NP_TASK_WEIGHT[${_NK_T2_N}]="$4"; _NP_TASK_LABEL[${_NK_T2_N}]="$5"; _NP_TASK_SERIAL[${_NK_T2_N}]="${6:-}"; _NP_TASK_DET[${_NK_T2_N}]="${7:-1}"
 }
 
 naoko_schedule_tier2_tasks() {
@@ -598,7 +605,7 @@ naoko_schedule_tier2_tasks() {
     aid="${_NK_ST_AID[${s}]}"; nm="${_NK_ST_NM[${s}]}"; wcnt="${_NK_ST_WC[${s}]:-0}"
     case "${wcnt}" in ''|*[!0-9]*) wcnt=0 ;; esac
     case "${aid}" in
-      GS:*) naoko_add_tier2_task "gs_full" "${s}" 1 200 "${nm}" "scholar.google.com" ;;
+      GS:*) naoko_add_tier2_task "gs_full" "${s}" 1 200 "${nm}" "scholar.google.com" 0 ;;
       S2:*)
         if [[ "${wcnt}" -ge 1 ]]; then
           p_cnt=$(( (wcnt + s2_pp - 1) / s2_pp )); if [[ "${p_cnt}" -gt "${s2_mp}" ]]; then p_cnt="${s2_mp}"; fi
@@ -607,7 +614,7 @@ naoko_schedule_tier2_tasks() {
             lbl="${nm}"; if [[ "${p_cnt}" -gt 1 ]]; then lbl="${nm} p${p}/${p_cnt}"; fi
             naoko_add_tier2_task "s2_page" "${s}" "${p}" "${s2_pp}" "${lbl}"; p=$((p + 1))
           done
-        else naoko_add_tier2_task "s2_full" "${s}" 1 150 "${nm}"; fi ;;
+        else naoko_add_tier2_task "s2_full" "${s}" 1 150 "${nm}" "" 0; fi ;;
       *)
         if [[ "${wcnt}" -gt "${oa_bud}" ]]; then
           naoko_add_tier2_task "oa_cited" "${s}" 1 "${oa_pp}" "${nm} (cited)"
@@ -619,12 +626,12 @@ naoko_schedule_tier2_tasks() {
             lbl="${nm}"; if [[ "${p_cnt}" -gt 1 ]]; then lbl="${nm} p${p}/${p_cnt}"; fi
             naoko_add_tier2_task "oa_cited" "${s}" "${p}" "${oa_pp}" "${lbl}"; p=$((p + 1))
           done
-        else naoko_add_tier2_task "oa_full" "${s}" 1 200 "${nm}"; fi ;;
+        else naoko_add_tier2_task "oa_full" "${s}" 1 200 "${nm}" "" 0; fi ;;
     esac
     s=$((s + 1))
   done
   if [[ "${run_llm}" == "1" ]]; then
-    naoko_add_tier2_task "llm_enr" 0 1 500 "CV credentials"; _NK_T2_LLM_TID="${_NK_T2_N}"
+    naoko_add_tier2_task "llm_enr" 0 1 500 "CV credentials" "" 0; _NK_T2_LLM_TID="${_NK_T2_N}"
   fi
 }
 
@@ -986,7 +993,7 @@ naoko_run_live_stage() {
   _NK_P_FLD="${fld_q}"; _NK_P_MAXK="${max_k}"; _NK_P_BRW="${browser_on}"; _NK_P_UA="${u_ua}"; _NK_P_CK="${u_ck}"
   _NK_P_VDIR="${v_dir}"; _NK_P_JAR="${live_jar}"; _NK_P_FENG="${forced_eng}"; _NK_P_QLBL="${name_q:-${orcid_q:-${oa_q}}}"
   naoko_emit_phase "Searching bibliometric graphs for \"${_NK_P_QLBL}\" (threads: ${j_http}, max_candidates: ${max_k})" "${quiet}"
-  naoko_run_tier1_discovery "${j_http}" "${pace_on}" "${no_llm}" "${forced_eng}" || disc_rc=$?
+  naoko_run_tier1_discovery "${j_http}" "${pace_on}" "${no_llm}" "${forced_eng}" "${show_ui}" || disc_rc=$?
   if [[ -z "${_NK_T1_STUBS}" ]]; then
     if [[ "${disc_rc}" -eq "${NAOKO_DISC_NO_MATCH}" ]]; then naoko_core_log_info "Thank God I'm not on that one."
     else naoko_core_log_err "Bibliometric discovery failed due to a retrieval or connectivity error."; fi
@@ -1018,11 +1025,15 @@ naoko_run_pipeline() {
 
   if [[ -n "${from_snap}" ]]; then
     naoko_emit_phase "Loading deterministic snapshot ${from_snap}" "${quiet}"
-    naoko_load_snapshot_bundle "${from_snap}" "${user_seed}" "${snap_k}" || return "${NAOKO_EXIT_RUNTIME}"
+    if [[ "${show_ui}" -eq 1 && -n "${_NAOKO_UI_SH_LOADED:-}" ]]; then naoko_ui_bottle_start 1 "Snapshot bundle"; naoko_ui_bottle_update 1 40 "parsing"; fi
+    naoko_load_snapshot_bundle "${from_snap}" "${user_seed}" "${snap_k}" || { if [[ -n "${_NAOKO_UI_SH_LOADED:-}" ]]; then naoko_ui_bottle_finish 0; fi; return "${NAOKO_EXIT_RUNTIME}"; }
+    if [[ "${show_ui}" -eq 1 && -n "${_NAOKO_UI_SH_LOADED:-}" ]]; then naoko_ui_bottle_update 1 100 "loaded"; naoko_ui_bottle_finish 1; fi
   elif [[ -n "${from_file}" ]]; then
     naoko_emit_phase "Ingesting local works from ${from_file}" "${quiet}"
+    if [[ "${show_ui}" -eq 1 && -n "${_NAOKO_UI_SH_LOADED:-}" ]]; then naoko_ui_bottle_start 1 "Local works"; naoko_ui_bottle_update 1 35 "ingesting"; fi
     naoko_build_file_batch "${from_file}" "${name_q}" "${orcid_q}" "${aff_q}" \
-      "${cc_q}" "${fld_q}" "${deg_q}" "${pdoc_q}" "${hon_q}" "${py_q}" "${brd_q}" "${gr_q}" "${cur_yr}" "${user_seed}" "${max_k}" || return "${NAOKO_EXIT_RUNTIME}"
+      "${cc_q}" "${fld_q}" "${deg_q}" "${pdoc_q}" "${hon_q}" "${py_q}" "${brd_q}" "${gr_q}" "${cur_yr}" "${user_seed}" "${max_k}" || { if [[ -n "${_NAOKO_UI_SH_LOADED:-}" ]]; then naoko_ui_bottle_finish 0; fi; return "${NAOKO_EXIT_RUNTIME}"; }
+    if [[ "${show_ui}" -eq 1 && -n "${_NAOKO_UI_SH_LOADED:-}" ]]; then naoko_ui_bottle_update 1 100 "ready"; naoko_ui_bottle_finish 1; fi
   else
     naoko_run_live_stage "${no_llm}" "${forced_eng}" "${name_q}" "${orcid_q}" "${oa_q}" "${aff_q}" "${cc_q}" \
       "${fld_q}" "${deg_q}" "${pdoc_q}" "${hon_q}" "${py_q}" "${brd_q}" "${gr_q}" "${cur_yr}" \
