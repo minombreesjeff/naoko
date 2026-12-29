@@ -98,11 +98,21 @@ function _nt_col_to_idx(ref,    i, n, c, k, acc) {
   }
   return (acc > 0) ? acc : 1
 }
-function _nt_check_xxe(chunk,    u) {
-  u = toupper(chunk)
-  if (index(u, "<!ENTITY") > 0 || (index(u, "<!DOCTYPE") > 0 && (index(u, "SYSTEM") > 0 || index(u, "PUBLIC") > 0))) {
-    _nt_fail(5)
+function _nt_check_xxe(ln,    chk, u, dt) {
+  chk = _NT_XTAIL ln; u = toupper(chk)
+  if (index(u, "<!ENTITY") > 0) { _nt_fail(5) }
+  if (index(u, "<!DOCTYPE") > 0) { _NT_INDT = 1 }
+  if (_NT_INDT) {
+    if (index(u, "SYSTEM") > 0 || index(u, "PUBLIC") > 0) { _nt_fail(5) }
+    if (index(u, "[") > 0) { _NT_DTSUB = 1 }
+    if (_NT_DTSUB) {
+      if (index(u, "]>") > 0) { _NT_INDT = 0; _NT_DTSUB = 0 }
+    } else {
+      dt = index(u, "<!DOCTYPE")
+      if (index(dt > 0 ? substr(u, dt + 9) : u, ">") > 0) { _NT_INDT = 0 }
+    }
   }
+  _NT_XTAIL = (length(ln) > 64) ? substr(ln, length(ln) - 63) : ln
 }
 function _nt_extract_t_runs(blk,    txt, ttag) {
   txt = ""
@@ -120,144 +130,146 @@ BEGIN { err_code = 0 }
 '
 
 readonly _NAOKO_TAB_AWK_XLSX='
-FILENAME == ARGV[1] {
-  _nt_check_xxe($0)
-  s = s " " $0
-  if (length(s) > max_bytes) { _nt_fail(2) }
+function _nx_parse_row(rblk,    ctag, cbody, cur_c, max_c, cref, ctype, val, vtag, vrem, vt, rcells, out, c) {
+  rows++
+  if (rows > max_rows) { _nt_fail(2) }
+  max_c = 0; cur_c = 0
+  while (match(rblk, /<c(([[:space:]][^>]*)?|\/)>/)) {
+    ctag = substr(rblk, RSTART, RLENGTH); rblk = substr(rblk, RSTART + RLENGTH)
+    if (substr(ctag, length(ctag) - 1, 2) == "/>") { cbody = "" }
+    else if (match(rblk, /<\/c[[:space:]]*>/)) {
+      cbody = substr(rblk, 1, RSTART - 1); rblk = substr(rblk, RSTART + RLENGTH)
+    } else { break }
+    cur_c++
+    if (match(ctag, /r="[A-Za-z]+[0-9]+"/)) {
+      cref = substr(ctag, RSTART + 3, RLENGTH - 4); cur_c = _nt_col_to_idx(cref)
+    }
+    if (cur_c > max_cols) { continue }
+    if (cur_c > max_c) { max_c = cur_c }
+    ctype = ""
+    if (match(ctag, /t="[a-zA-Z]+"/)) { ctype = substr(ctag, RSTART + 3, RLENGTH - 4) }
+    val = ""
+    if (ctype == "inlineStr") { val = _nt_extract_t_runs(cbody) }
+    else if (match(cbody, /<v(([[:space:]][^>]*)?|\/)>/)) {
+      vtag = substr(cbody, RSTART, RLENGTH); vrem = substr(cbody, RSTART + RLENGTH)
+      if (substr(vtag, length(vtag) - 1, 2) != "/>" && match(vrem, /<\/v[[:space:]]*>/)) {
+        vt = substr(vrem, 1, RSTART - 1)
+        if (ctype == "s") { val = (vt ~ /^[0-9]+$/ && ((vt + 0) in shared)) ? shared[vt + 0] : "" }
+        else { val = _nt_xml_unesc(vt) }
+      }
+    }
+    rcells[cur_c] = val
+  }
+  if (max_c > 0) {
+    out = (1 in rcells) ? rcells[1] : ""
+    for (c = 2; c <= max_c; c++) { out = out "\t" ((c in rcells) ? rcells[c] : "") }
+    OUT_ROW[++out_n] = out
+  }
+}
+BEGIN { sent = ENVIRON["_NT_SENT"]; in_sh = ((has_ss + 0) == 1) ? 0 : 1; n_si = 0; rows = 0; out_n = 0; WBUF = "" }
+!in_sh && $0 == sent { WBUF = ""; _NT_XTAIL = ""; _NT_INDT = 0; _NT_DTSUB = 0; in_sh = 1; next }
+!in_sh {
+  _nt_check_xxe($0); tot_ss += length($0) + 1
+  if (tot_ss > max_bytes) { _nt_fail(2) }
+  WBUF = WBUF " " $0
+  while (match(WBUF, /<si(([[:space:]][^>]*)?|\/)>/)) {
+    sp = RSTART; sl = RLENGTH; stag = substr(WBUF, sp, sl)
+    if (substr(stag, sl - 1, 2) == "/>") { shared[n_si++] = ""; WBUF = substr(WBUF, sp + sl); continue }
+    af = substr(WBUF, sp + sl)
+    if (!match(af, /<\/si[[:space:]]*>/)) { WBUF = substr(WBUF, sp); break }
+    shared[n_si++] = _nt_extract_t_runs(substr(af, 1, RSTART - 1))
+    WBUF = substr(af, RSTART + RLENGTH)
+  }
+  if (!match(WBUF, /<si/) && length(WBUF) > 64) { WBUF = substr(WBUF, length(WBUF) - 63) }
   next
 }
 {
-  _nt_check_xxe($0)
-  sh = sh " " $0
-  if (length(sh) > max_bytes) { _nt_fail(2) }
+  _nt_check_xxe($0); tot_sh += length($0) + 1
+  if (tot_sh > max_bytes) { _nt_fail(2) }
+  WBUF = WBUF " " $0
+  while (match(WBUF, /<row(([[:space:]][^>]*)?|\/)>/)) {
+    rp = RSTART; rl = RLENGTH; rtag = substr(WBUF, rp, rl)
+    if (substr(rtag, rl - 1, 2) == "/>") { WBUF = substr(WBUF, rp + rl); continue }
+    af = substr(WBUF, rp + rl)
+    if (!match(af, /<\/row[[:space:]]*>/)) { WBUF = substr(WBUF, rp); break }
+    _nx_parse_row(substr(af, 1, RSTART - 1))
+    WBUF = substr(af, RSTART + RLENGTH)
+  }
+  if (!match(WBUF, /<row/) && length(WBUF) > 64) { WBUF = substr(WBUF, length(WBUF) - 63) }
 }
 END {
   if (err_code != 0) { exit err_code }
-  _nt_check_xxe(s); _nt_check_xxe(sh)
-  n_si = 0; rem = s; s = ""
-  while (match(rem, /<si(([[:space:]][^>]*)?|\/)>/)) {
-    stag = substr(rem, RSTART, RLENGTH)
-    rem = substr(rem, RSTART + RLENGTH)
-    if (substr(stag, length(stag) - 1, 2) == "/>") { shared[n_si++] = ""; continue }
-    if (!match(rem, /<\/si[[:space:]]*>/)) { break }
-    blk = substr(rem, 1, RSTART - 1)
-    rem = substr(rem, RSTART + RLENGTH)
-    shared[n_si] = _nt_extract_t_runs(blk)
-    n_si++
-  }
-  rows = 0; rem = sh; sh = ""
-  while (match(rem, /<row(([[:space:]][^>]*)?|\/)>/)) {
-    rtag = substr(rem, RSTART, RLENGTH)
-    rem = substr(rem, RSTART + RLENGTH)
-    if (substr(rtag, length(rtag) - 1, 2) == "/>") { continue }
-    if (!match(rem, /<\/row[[:space:]]*>/)) { break }
-    rblk = substr(rem, 1, RSTART - 1)
-    rem = substr(rem, RSTART + RLENGTH)
-    rows++
-    if (rows > max_rows) { _nt_fail(2) }
-    delete rcells; max_c = 0; cur_c = 0
-    while (match(rblk, /<c(([[:space:]][^>]*)?|\/)>/)) {
-      ctag = substr(rblk, RSTART, RLENGTH)
-      rblk = substr(rblk, RSTART + RLENGTH)
-      if (substr(ctag, length(ctag) - 1, 2) == "/>") {
-        cbody = ""
-      } else if (match(rblk, /<\/c[[:space:]]*>/)) {
-        cbody = substr(rblk, 1, RSTART - 1)
-        rblk = substr(rblk, RSTART + RLENGTH)
-      } else { break }
-      cur_c++
-      if (match(ctag, /r="[A-Za-z]+[0-9]+"/)) {
-        cref = substr(ctag, RSTART + 3, RLENGTH - 4)
-        cur_c = _nt_col_to_idx(cref)
-      }
-      if (cur_c > max_cols) { continue }
-      if (cur_c > max_c) { max_c = cur_c }
-      ctype = ""
-      if (match(ctag, /t="[a-zA-Z]+"/)) { ctype = substr(ctag, RSTART + 3, RLENGTH - 4) }
-      val = ""
-      if (ctype == "inlineStr") {
-        val = _nt_extract_t_runs(cbody)
-      } else if (match(cbody, /<v(([[:space:]][^>]*)?|\/)>/)) {
-        vtag = substr(cbody, RSTART, RLENGTH)
-        vrem = substr(cbody, RSTART + RLENGTH)
-        if (substr(vtag, length(vtag) - 1, 2) != "/>" && match(vrem, /<\/v[[:space:]]*>/)) {
-          vt = substr(vrem, 1, RSTART - 1)
-          if (ctype == "s") { val = (vt ~ /^[0-9]+$/ && ((vt + 0) in shared)) ? shared[vt + 0] : "" }
-          else { val = _nt_xml_unesc(vt) }
-        }
-      }
-      rcells[cur_c] = val
-    }
-    if (max_c > 0) {
-      out = (1 in rcells) ? rcells[1] : ""
-      for (c = 2; c <= max_c; c++) { out = out "\t" ((c in rcells) ? rcells[c] : "") }
-      print out
-    }
-  }
+  for (i = 1; i <= out_n; i++) { print OUT_ROW[i] }
 }
 '
 
 readonly _NAOKO_TAB_AWK_SPREADSHEETML='
+function _nsm_parse_row(rblk,    ctag, self_cl, cbody, idx_s, rep, rep_s, txt, val, r, cur_c, max_c, rcells, out, c) {
+  rows++
+  if (rows > max_rows) { _nt_fail(2) }
+  cur_c = 0; max_c = 0
+  while (match(rblk, cell_open_re)) {
+    ctag = substr(rblk, RSTART, RLENGTH); rblk = substr(rblk, RSTART + RLENGTH)
+    self_cl = (substr(ctag, length(ctag) - 1, 2) == "/>") ? 1 : 0
+    if (self_cl) { cbody = "" }
+    else if (match(rblk, cell_close_re)) {
+      cbody = substr(rblk, 1, RSTART - 1); rblk = substr(rblk, RSTART + RLENGTH)
+    } else { break }
+    if (!is_ods && match(ctag, /Index="[0-9]+"/)) {
+      idx_s = substr(ctag, RSTART + 7, RLENGTH - 8); cur_c = (idx_s + 0) - 1
+    }
+    rep = 1
+    if (is_ods && match(ctag, /number-columns-repeated="[0-9]+"/)) {
+      rep_s = substr(ctag, RSTART + 25, RLENGTH - 26); rep = rep_s + 0
+      if (rep > max_rep) { rep = self_cl ? 1 : max_rep }
+    }
+    txt = cbody; gsub(/<[^>]+>/, " ", txt); val = _nt_xml_unesc(txt)
+    for (r = 1; r <= rep; r++) {
+      cur_c++
+      if (cur_c <= max_cols) {
+        rcells[cur_c] = val
+        if (val != "" && cur_c > max_c) { max_c = cur_c }
+      }
+    }
+  }
+  if (max_c > 0) {
+    out = (1 in rcells) ? rcells[1] : ""
+    for (c = 2; c <= max_c; c++) { out = out "\t" ((c in rcells) ? rcells[c] : "") }
+    OUT_ROW[++out_n] = out
+  }
+}
+BEGIN { fmt_mode = 0; rows = 0; out_n = 0; WBUF = "" }
 {
-  _nt_check_xxe($0)
-  buf = buf " " $0
-  if (length(buf) > max_bytes) { _nt_fail(2) }
+  _nt_check_xxe($0); tot_b += length($0) + 1
+  if (tot_b > max_bytes) { _nt_fail(2) }
+  WBUF = WBUF " " $0
+  if (fmt_mode == 0) {
+    if (match(WBUF, /<table:table-row(([[:space:]][^>]*)?|\/)>/)) {
+      fmt_mode = 1; is_ods = 1
+      row_open_re = "<table:table-row(([[:space:]][^>]*)?|/)>"; row_close_re = "</table:table-row[[:space:]]*>"
+      cell_open_re = "<table:table-cell(([[:space:]][^>]*)?|/)>"; cell_close_re = "</table:table-cell[[:space:]]*>"
+    } else if (match(WBUF, /<(ss:)?Row(([[:space:]][^>]*)?|\/)>/)) {
+      fmt_mode = 2; is_ods = 0
+      row_open_re = "<(ss:)?Row(([[:space:]][^>]*)?|/)>"; row_close_re = "</(ss:)?Row[[:space:]]*>"
+      cell_open_re = "<(ss:)?Cell(([[:space:]][^>]*)?|/)>"; cell_close_re = "</(ss:)?Cell[[:space:]]*>"
+    } else {
+      if (length(WBUF) > 128) { WBUF = substr(WBUF, length(WBUF) - 127) }
+      next
+    }
+  }
+  while (match(WBUF, row_open_re)) {
+    rp = RSTART; rl = RLENGTH; rtag = substr(WBUF, rp, rl)
+    if (substr(rtag, rl - 1, 2) == "/>") { WBUF = substr(WBUF, rp + rl); continue }
+    af = substr(WBUF, rp + rl)
+    if (!match(af, row_close_re)) { WBUF = substr(WBUF, rp); break }
+    _nsm_parse_row(substr(af, 1, RSTART - 1))
+    WBUF = substr(af, RSTART + RLENGTH)
+  }
+  if (!match(WBUF, row_open_re) && length(WBUF) > 128) { WBUF = substr(WBUF, length(WBUF) - 127) }
 }
 END {
   if (err_code != 0) { exit err_code }
-  _nt_check_xxe(buf)
-  rows = 0; rem = buf; buf = ""
-  is_ods = (index(rem, "table:table-row") > 0) ? 1 : 0
-  row_open_re   = is_ods ? "<table:table-row(([[:space:]][^>]*)?|/)>"  : "<(ss:)?Row(([[:space:]][^>]*)?|/)>"
-  row_close_re  = is_ods ? "</table:table-row[[:space:]]*>"            : "</(ss:)?Row[[:space:]]*>"
-  cell_open_re  = is_ods ? "<table:table-cell(([[:space:]][^>]*)?|/)>" : "<(ss:)?Cell(([[:space:]][^>]*)?|/)>"
-  cell_close_re = is_ods ? "</table:table-cell[[:space:]]*>"           : "</(ss:)?Cell[[:space:]]*>"
-  while (match(rem, row_open_re)) {
-    rtag = substr(rem, RSTART, RLENGTH)
-    rem = substr(rem, RSTART + RLENGTH)
-    if (substr(rtag, length(rtag) - 1, 2) == "/>") { continue }
-    if (!match(rem, row_close_re)) { break }
-    rblk = substr(rem, 1, RSTART - 1)
-    rem = substr(rem, RSTART + RLENGTH)
-    rows++
-    if (rows > max_rows) { _nt_fail(2) }
-    delete rcells; cur_c = 0; max_c = 0
-    while (match(rblk, cell_open_re)) {
-      ctag = substr(rblk, RSTART, RLENGTH)
-      rblk = substr(rblk, RSTART + RLENGTH)
-      self_cl = (substr(ctag, length(ctag) - 1, 2) == "/>") ? 1 : 0
-      if (self_cl) { cbody = "" }
-      else if (match(rblk, cell_close_re)) {
-        cbody = substr(rblk, 1, RSTART - 1)
-        rblk = substr(rblk, RSTART + RLENGTH)
-      } else { break }
-      if (!is_ods && match(ctag, /Index="[0-9]+"/)) {
-        idx_s = substr(ctag, RSTART + 7, RLENGTH - 8)
-        cur_c = (idx_s + 0) - 1
-      }
-      rep = 1
-      if (is_ods && match(ctag, /number-columns-repeated="[0-9]+"/)) {
-        rep_s = substr(ctag, RSTART + 25, RLENGTH - 26)
-        rep = rep_s + 0
-        if (rep > max_rep) { rep = self_cl ? 1 : max_rep }
-      }
-      txt = cbody
-      gsub(/<[^>]+>/, " ", txt)
-      val = _nt_xml_unesc(txt)
-      for (r = 1; r <= rep; r++) {
-        cur_c++
-        if (cur_c <= max_cols) {
-          rcells[cur_c] = val
-          if (val != "" && cur_c > max_c) { max_c = cur_c }
-        }
-      }
-    }
-    if (max_c > 0) {
-      out = (1 in rcells) ? rcells[1] : ""
-      for (c = 2; c <= max_c; c++) { out = out "\t" ((c in rcells) ? rcells[c] : "") }
-      print out
-    }
-  }
+  for (i = 1; i <= out_n; i++) { print OUT_ROW[i] }
 }
 '
 
@@ -665,10 +677,8 @@ naoko_tab_parse_dsv() {
   }
 }
 
-naoko_tab_parse_xml_sheet() {
-  local fpath="${1:-}"
-  naoko_tab_check_file_bounds "${fpath}" || return 1
-  naoko_tab_read_clean "${fpath}" "${NAOKO_TAB_MAX_UNZIP_BYTES}" 0 | LC_ALL=C awk \
+naoko_tab_parse_xml_stream() {
+  LC_ALL=C awk \
     -v max_bytes="${NAOKO_TAB_MAX_UNZIP_BYTES}" \
     -v max_rows="${NAOKO_TAB_MAX_ROWS}" \
     -v max_cols="${NAOKO_TAB_MAX_COLS}" \
@@ -679,57 +689,36 @@ naoko_tab_parse_xml_sheet() {
   }
 }
 
-naoko_tab_parse_xlsx() {
+naoko_tab_parse_xml_sheet() {
   local fpath="${1:-}"
-  local tmp_dir="${2:-}"
   naoko_tab_check_file_bounds "${fpath}" || return 1
-  [[ -n "${tmp_dir}" && "${tmp_dir}" != "/" && -d "${tmp_dir}" ]] || {
-    printf 'ERR\tEINVAL\tmissing_xlsx_tmpdir\n' >&2
-    return 1
-  }
-  local ss_xml="${tmp_dir}/_nt_ss.xml" sh_xml="${tmp_dir}/_nt_sh1.xml" rc=0
-  naoko_tab_safe_unzip_member "${fpath}" "xl/sharedStrings.xml" 1 > "${ss_xml}" || {
-    rm -f -- "${ss_xml:?}"
-    return 1
-  }
-  naoko_tab_safe_unzip_member "${fpath}" "xl/worksheets/sheet1.xml" > "${sh_xml}" || {
-    rm -f -- "${ss_xml:?}" "${sh_xml:?}"
-    return 1
-  }
-  [[ -s "${sh_xml}" ]] || {
-    rm -f -- "${ss_xml:?}" "${sh_xml:?}"
-    printf 'ERR\tEXML\tempty_xlsx_sheet1\n' >&2
-    return 1
-  }
-  case "${ss_xml}" in /*) ;; *=*) ss_xml="./${ss_xml}"; sh_xml="./${sh_xml}" ;; esac
-  LC_ALL=C awk -v max_bytes="${NAOKO_TAB_MAX_UNZIP_BYTES}" \
+  naoko_tab_read_clean "${fpath}" "${NAOKO_TAB_MAX_UNZIP_BYTES}" 0 | naoko_tab_parse_xml_stream
+}
+
+naoko_tab_parse_xlsx() {
+  local fpath="${1:-}" ss_xml="" sh_xml="" has_ss=0 sent="===NAOKO_XLSX_SHEET==="
+  naoko_tab_check_file_bounds "${fpath}" || return 1
+  ss_xml="$(naoko_tab_safe_unzip_member "${fpath}" "xl/sharedStrings.xml" 1)" || return 1
+  sh_xml="$(naoko_tab_safe_unzip_member "${fpath}" "xl/worksheets/sheet1.xml" 0)" || return 1
+  [[ -n "${sh_xml}" ]] || { printf 'ERR\tEXML\tempty_xlsx_sheet1\n' >&2; return 1; }
+  if [[ -n "${ss_xml}" ]]; then
+    has_ss=1
+    while [[ "${ss_xml}" == *"${sent}"* ]]; do sent="${sent}_X"; done
+  fi
+  { [[ "${has_ss}" -eq 0 ]] || printf '%s\n%s\n' "${ss_xml}" "${sent}"; printf '%s\n' "${sh_xml}"; } \
+    | _NT_SENT="${sent}" LC_ALL=C awk -v has_ss="${has_ss}" -v max_bytes="${NAOKO_TAB_MAX_UNZIP_BYTES}" \
     -v max_rows="${NAOKO_TAB_MAX_ROWS}" -v max_cols="${NAOKO_TAB_MAX_COLS}" \
-    "${_NAOKO_TAB_AWK_XML_HELPERS}${_NAOKO_TAB_AWK_XLSX}" "${ss_xml}" "${sh_xml}" || rc=$?
-  rm -f -- "${ss_xml:?}" "${sh_xml:?}"
-  [[ "${rc}" -eq 0 ]] || { printf 'ERR\tEXML\txlsx_parse_or_xxe_rejected\n' >&2; return 1; }
+    "${_NAOKO_TAB_AWK_XML_HELPERS}${_NAOKO_TAB_AWK_XLSX}" || {
+    printf 'ERR\tEXML\txlsx_parse_or_xxe_rejected\n' >&2; return 1
+  }
 }
 
 naoko_tab_parse_ods() {
-  local fpath="${1:-}"
-  local tmp_dir="${2:-}"
+  local fpath="${1:-}" ods_xml=""
   naoko_tab_check_file_bounds "${fpath}" || return 1
-  [[ -n "${tmp_dir}" && "${tmp_dir}" != "/" && -d "${tmp_dir}" ]] || {
-    printf 'ERR\tEINVAL\tmissing_ods_tmpdir\n' >&2
-    return 1
-  }
-  local ods_xml="${tmp_dir}/_nt_ods.xml" rc=0
-  naoko_tab_safe_unzip_member "${fpath}" "content.xml" > "${ods_xml}" || {
-    rm -f -- "${ods_xml:?}"
-    return 1
-  }
-  [[ -s "${ods_xml}" ]] || {
-    rm -f -- "${ods_xml:?}"
-    printf 'ERR\tEXML\tempty_ods_content\n' >&2
-    return 1
-  }
-  naoko_tab_parse_xml_sheet "${ods_xml}" || rc=$?
-  rm -f -- "${ods_xml:?}"
-  return "${rc}"
+  ods_xml="$(naoko_tab_safe_unzip_member "${fpath}" "content.xml" 0)" || return 1
+  [[ -n "${ods_xml}" ]] || { printf 'ERR\tEXML\tempty_ods_content\n' >&2; return 1; }
+  printf '%s\n' "${ods_xml}" | naoko_tab_parse_xml_stream
 }
 
 naoko_tab_ingest_works() {

@@ -620,7 +620,7 @@ naoko_model_evaluate_batch() {
   local fields_tsv="${1:-@ram}" batch_manifest_tsv="${2:-@ram}" horizon_t="${3:-10}" mc_runs="${4:-3000}"
   if [[ "${batch_manifest_tsv}" == "@ram" || "${batch_manifest_tsv}" == "-" ]]; then
     local idx=1 total="${_NK_CAND_COUNT:-0}" wbuf=""
-    [[ "${total}" -le "${NAOKO_MODEL_MAX_CANDIDATES}" ]] || { printf 'ERR\tE2BIG\tbatch_exceeds_max_candidates_%d\n' "${NAOKO_MODEL_MAX_CANDIDATES}\" >&2; return 1; }
+    [[ "${total}" -le "${NAOKO_MODEL_MAX_CANDIDATES}" ]] || { printf 'ERR\tE2BIG\tbatch_exceeds_max_candidates_%d\n' "${NAOKO_MODEL_MAX_CANDIDATES}" >&2; return 1; }
     while [[ "${idx}" -le "${total}" ]]; do
       wbuf="${_NK_CAND_WORKS[${idx}]:-}"; printf '=== BEGIN_REPORT\t%d ===\n' "${idx}"
       { [[ -z "${wbuf}" ]] || printf '%s\n' "${wbuf}"; } \
