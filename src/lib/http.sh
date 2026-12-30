@@ -8,7 +8,7 @@
 [[ -n "${_NAOKO_HTTP_SH_LOADED:-}" ]] && return 0
 readonly _NAOKO_HTTP_SH_LOADED=1
 
-readonly NAOKO_HTTP_HARD_MAX_BYTES=4194304
+readonly NAOKO_HTTP_HARD_MAX_BYTES=8388608
 readonly NAOKO_HTTP_HARD_MAX_RETRIES=5
 readonly NAOKO_HTTP_SKIP_NO_AUTH=10
 readonly NAOKO_HTTP_NOT_FOUND=11
@@ -647,6 +647,7 @@ naoko_http_send() {
   local curl_args=( "--max-redirs" "0" "--connect-timeout" "${conn_to}" "--max-time" "${max_to}" "--max-filesize" "${max_b}" "-w" "\n__NAOKO_HTTP_STATUS__:%{http_code}" )
   naoko_http_curl_supports_flag "--proto" && curl_args=( "${curl_args[@]}" "--proto" "=https" )
   naoko_http_curl_supports_flag "--tlsv1.2" && curl_args=( "${curl_args[@]}" "--tlsv1.2" )
+  naoko_http_curl_supports_flag "--compressed" && curl_args=( "${curl_args[@]}" "--compressed" )
   if [[ -n "${pinned_ip}" ]] && naoko_http_curl_supports_flag "--resolve"; then
     curl_args=( "${curl_args[@]}" "--resolve" "${host}:443:${pinned_ip}" )
   fi
