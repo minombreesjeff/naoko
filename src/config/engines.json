@@ -136,7 +136,7 @@
       "connect_timeout_s": 6,
       "max_time_s": 25,
       "max_bytes": 8388608,
-      "max_retries": 3,
+      "max_retries": 4,
       "max_pages": 5,
       "per_page": 200,
       "response_extract_path": ".results[]",

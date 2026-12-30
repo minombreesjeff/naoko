@@ -801,7 +801,9 @@ naoko_assemble_live_batch() {
   done
   if [[ -n "${_NAOKO_PARALLEL_SH_LOADED:-}" && "${n_s}" -gt 0 ]]; then
     naoko_schedule_tier2_tasks "${n_s}" "${run_llm}"
-    if [[ "${_NK_T2_N}" -gt 6 ]]; then pace_on=1; fi
+    if [[ "${_NK_T2_N}" -gt 3 && -z "${NAOKO_CONTACT_EMAIL:-}" && -z "${OPENALEX_API_KEY:-}" ]]; then
+      pace_on=2
+    elif [[ "${_NK_T2_N}" -gt 6 && "${pace_on}" -eq 0 ]]; then pace_on=1; fi
     naoko_parallel_run_pool "${j_http}" "${_NK_T2_N}" naoko_tier2_pool_task "${pace_on}" "${show_ui}" 1 || return 1
     if [[ "${run_llm}" == "1" && "${_NK_T2_LLM_TID}" -gt 0 ]]; then enr_tsv="${_NP_OUT[${_NK_T2_LLM_TID}]:-}"; fi
   fi

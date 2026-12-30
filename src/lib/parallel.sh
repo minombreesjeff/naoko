@@ -208,11 +208,21 @@ naoko_parallel_lpt_order() {
 
 naoko_parallel_stagger_worker() {
   local w="$1" pace_on="$2" slot=0 sec_s=""
-  [[ "${pace_on}" == "1" && "${NAOKO_HTTP_FAST_TEST:-0}" != "1" && "${w}" -gt 1 ]] || return 0
+  [[ "${pace_on}" -ge 1 && "${NAOKO_HTTP_FAST_TEST:-0}" != "1" && "${w}" -gt 1 ]] || return 0
   slot=$(( (w - 1) % 4 ))
   [[ "${slot}" -gt 0 ]] || return 0
-  sec_s="$(LC_ALL=C awk -v sl="${slot}" 'BEGIN { printf "%.2f", (sl * 60.0) / 1000.0 }')"
+  sec_s="$(LC_ALL=C awk -v sl="${slot}" 'BEGIN { printf "%.2f", (sl * 90.0) / 1000.0 }')"
   sleep "${sec_s}" 2>/dev/null || true
+}
+
+naoko_parallel_pace_gap() {
+  local pace_on="$1"
+  [[ "${NAOKO_HTTP_FAST_TEST:-0}" != "1" ]] || return 0
+  if [[ "${pace_on}" -ge 2 ]]; then
+    sleep 0.32 2>/dev/null || sleep 1 2>/dev/null || true
+  elif [[ "${pace_on}" -eq 1 ]]; then
+    sleep 0.12 2>/dev/null || true
+  fi
 }
 
 naoko_parallel_kill_children() {
@@ -252,7 +262,7 @@ naoko_parallel_exec_one() {
 
 naoko_parallel_worker_loop() {
   local w="$1" w_cnt="$2" n_tasks="$3" n_ns="$4" fn_name="$5" pace_on="$6"
-  local idx="${w}" t=1
+  local idx="${w}" t=1 ran_n=0
   _NP_PIPE_ACTIVE=1; _NP_ACTIVE_CHILD=""
   trap 'if [[ -n "${_NP_ACTIVE_CHILD}" ]]; then kill "${_NP_ACTIVE_CHILD}" 2>/dev/null || true; wait "${_NP_ACTIVE_CHILD}" 2>/dev/null || true; fi; exit 143' INT TERM HUP
   naoko_parallel_stagger_worker "${w}" "${pace_on}"
@@ -265,9 +275,10 @@ naoko_parallel_worker_loop() {
     done
   fi
   while [[ "${idx}" -le "${n_ns}" ]]; do
+    if [[ "${ran_n}" -gt 0 && "${pace_on}" -ge 1 ]]; then naoko_parallel_pace_gap "${pace_on}"; fi
     t="${_NP_ORDER[${idx}]:-${idx}}"
     naoko_parallel_exec_one "${fn_name}" "${t}" || return 0
-    idx=$((idx + w_cnt))
+    ran_n=$((ran_n + 1)); idx=$((idx + w_cnt))
   done
 }
 

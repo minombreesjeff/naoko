@@ -520,7 +520,8 @@ naoko_http_sleep_backoff_ms() {
   local attempt="${1:-1}"
   local base_ms="${2:-600}"
   local max_ms="${3:-5000}"
-  local delay_ms=$((base_ms * (1 << (attempt - 1)) + (attempt * 137) % 250))
+  local jit=$(( (${RANDOM:-0} + ${_NAOKO_HTTP_UI_TID:-0} * 197 + attempt * 137) % 450 ))
+  local delay_ms=$((base_ms * (1 << (attempt - 1)) + jit))
   [[ "${delay_ms}" -le "${max_ms}" ]] || delay_ms="${max_ms}"
   [[ "${NAOKO_HTTP_FAST_TEST:-0}" != "1" ]] || return 0
   local sec_str=""
@@ -652,10 +653,10 @@ naoko_http_send() {
     curl_args=( "${curl_args[@]}" "--resolve" "${host}:443:${pinned_ip}" )
   fi
 
-  local attempt=0 max_attempts=$((max_ret + 1)) raw="" body="" http_code="" curl_rc=0
+  local attempt=0 max_attempts=$((max_ret + 1)) raw="" body="" http_code="" curl_rc=0 h1_args=()
   while [[ "${attempt}" -lt "${max_attempts}" ]]; do
     attempt=$((attempt + 1)); curl_rc=0; raw=""
-    naoko_http_exec_once "${curl_bin}" "${cfg_stdin}" "${max_b}" "${curl_args[@]}" || curl_rc=$?
+    naoko_http_exec_once "${curl_bin}" "${cfg_stdin}" "${max_b}" ${h1_args[@]+"${h1_args[@]}"} "${curl_args[@]}" || curl_rc=$?
     raw="${_NH_LAST_RAW}"
     if [[ "${curl_rc}" -eq 65 || "${curl_rc}" -eq 63 ]]; then
       printf 'ERR\tES5\thttp_response_exceeded_%d_bytes\n' "${max_b}" >&2; return 1
@@ -673,9 +674,12 @@ naoko_http_send() {
           return 0
         fi ;;
       404) [[ "${curl_rc}" -eq 0 ]] && return "${NAOKO_HTTP_NOT_FOUND}"; break ;;
-      429|500|502|503|504|"000"|"")
+      429)
+        if [[ "${attempt}" -lt "${max_attempts}" ]]; then naoko_http_sleep_backoff_ms "${attempt}" 1250 8500; continue; fi ;;
+      500|502|503|504|"000"|"")
         if [[ "${curl_rc}" -eq 127 ]]; then break; fi
-        if [[ "${attempt}" -lt "${max_attempts}" ]]; then naoko_http_sleep_backoff_ms "${attempt}" 600 5000; continue; fi ;;
+        if [[ "${curl_rc}" -ne 0 ]] && naoko_http_curl_supports_flag "--http1.1"; then h1_args=( "--http1.1" ); fi
+        if [[ "${attempt}" -lt "${max_attempts}" ]]; then naoko_http_sleep_backoff_ms "${attempt}" 700 6000; continue; fi ;;
       *) printf 'ERR\tEHTTP\tengine_host_%s_http_%s\n' "${host}" "${http_code}" >&2; return 1 ;;
     esac
   done
