@@ -477,7 +477,7 @@ naoko_try_llm_enrichment() {
     if naoko_http_is_env_ident "${menv}" && [[ -n "${!menv:-}" ]]; then mod_name="${!menv}"; fi
     post_json="$(naoko_json_build_llm_payload "${eng}" "${mod_name}" "${sys_txt}" "${usr_txt}" "${temp}" "${max_toks}")" || continue
     rc=0
-    resp_body="$(naoko_http_execute_engine "${e_src}" "${eng}" "-" "${subj_name}" "" "" "" 1 "${post_json}" "${u_ua}" "${u_ck}" "${v_dir}" "cited_by_count:desc" "${live_jar}")" || rc=$?
+    resp_body="$(naoko_http_execute_engine "${e_src}" "${eng}" "-" "${subj_name}" "" "" "" 1 "${post_json}" "${u_ua}" "${u_ck}" "${v_dir}" "cited_by_count:desc" "${live_jar}" 2>/dev/null)" || rc=$?
     [[ "${rc}" -eq "${NAOKO_HTTP_SKIP_NO_AUTH}" || "${rc}" -ne 0 ]] && continue
     llm_txt="$(printf '%s\n' "${resp_body}" | naoko_json_extract_llm_text "${x_path}" - 2>/dev/null || true)"
     if [[ -n "${llm_txt}" ]]; then
@@ -544,15 +544,19 @@ naoko_has_llm_provider() {
 naoko_tier1_pool_task() {
   local tid="$1" rc=0
   if [[ "${tid}" -eq 1 ]]; then
+    _NAOKO_HTTP_UI_TID=1; _NAOKO_HTTP_UI_STAGE="OpenAlex / S2"
     naoko_parallel_status 1 10 "OpenAlex / S2"
     naoko_discover_stubs "${_NK_P_NAME}" "${_NK_P_ORC}" "${_NK_P_OA}" "${_NK_P_AFF}" \
       "${_NK_P_CC}" "${_NK_P_MAXK}" "${_NK_P_BRW}" "${_NK_P_UA}" "${_NK_P_CK}" "${_NK_P_VDIR}" "${_NK_P_JAR}" || rc=$?
+    _NAOKO_HTTP_UI_TID=0
     if [[ "${rc}" -eq 0 ]]; then naoko_parallel_status 1 100 "done"; fi
     return "${rc}"
   fi
+  _NAOKO_HTTP_UI_TID=2; _NAOKO_HTTP_UI_STAGE="web search"
   naoko_parallel_status 2 10 "web search"
   naoko_collect_web_snippets "${_NK_P_NAME}" "${_NK_P_ORC}" "${_NK_P_AFF}" "${_NK_P_FLD}" \
     "${_NK_P_BRW}" "${_NK_P_UA}" "${_NK_P_CK}" "${_NK_P_VDIR}" "${_NK_P_JAR}" || true
+  _NAOKO_HTTP_UI_TID=0
   naoko_parallel_status 2 100 "done"
 }
 
@@ -637,41 +641,43 @@ naoko_schedule_tier2_tasks() {
 
 naoko_tier2_pool_task() {
   local tid="$1" kind="${_NK_T2_KIND[$1]}" c="${_NK_T2_CAND[$1]}" pg="${_NK_T2_PAGE[$1]}"
-  local aid="" nm="" s2_id="" resp="" src="${NAOKO_CONFIG_ENGINES:-@ram}"
+  local aid="" nm="" s2_id="" resp="" stg="" src="${NAOKO_CONFIG_ENGINES:-@ram}"
   if [[ "${c}" -gt 0 ]]; then aid="${_NK_ST_AID[${c}]}"; nm="${_NK_ST_NM[${c}]}"; fi
+  _NAOKO_HTTP_UI_TID="${tid}"
   case "${kind}" in
     oa_cited)
-      naoko_parallel_status "${tid}" 35 "OpenAlex p${pg}"
+      stg="OpenAlex p${pg}"; _NAOKO_HTTP_UI_STAGE="${stg}"; naoko_parallel_status "${tid}" 8 "${stg}"
       naoko_fetch_oa_page "${aid}" "${pg}" "cited_by_count:desc" "${_NK_P_UA}" "${_NK_P_CK}" "${_NK_P_VDIR}" "${_NK_P_JAR}" || return 1
-      naoko_parallel_status "${tid}" 100 "OpenAlex p${pg}" ;;
+      naoko_parallel_status "${tid}" 100 "${stg}" ;;
     oa_recent)
-      naoko_parallel_status "${tid}" 35 "OpenAlex recent"
+      stg="OpenAlex recent"; _NAOKO_HTTP_UI_STAGE="${stg}"; naoko_parallel_status "${tid}" 8 "${stg}"
       naoko_fetch_oa_page "${aid}" "${pg}" "publication_year:desc" "${_NK_P_UA}" "${_NK_P_CK}" "${_NK_P_VDIR}" "${_NK_P_JAR}" || return 1
-      naoko_parallel_status "${tid}" 100 "OpenAlex recent" ;;
+      naoko_parallel_status "${tid}" 100 "${stg}" ;;
     oa_full)
-      naoko_parallel_status "${tid}" 35 "OpenAlex works"
+      stg="OpenAlex works"; _NAOKO_HTTP_UI_STAGE="${stg}"; naoko_parallel_status "${tid}" 8 "${stg}"
       naoko_fetch_oa_works "${aid}" "${_NK_P_UA}" "${_NK_P_CK}" "${_NK_P_VDIR}" "${_NK_P_JAR}" || return 1
-      naoko_parallel_status "${tid}" 100 "OpenAlex works" ;;
+      naoko_parallel_status "${tid}" 100 "${stg}" ;;
     s2_page)
-      s2_id="${aid#S2:}"; naoko_parallel_status "${tid}" 35 "S2 p${pg}"
+      s2_id="${aid#S2:}"; stg="S2 p${pg}"; _NAOKO_HTTP_UI_STAGE="${stg}"; naoko_parallel_status "${tid}" 8 "${stg}"
       resp="$(naoko_http_execute_engine "${src}" "semanticscholar_author_papers" "-" "" "" "${s2_id}" "" "${pg}" "" "${_NK_P_UA}" "${_NK_P_CK}" "${_NK_P_VDIR}" "cited_by_count:desc" "${_NK_P_JAR}" 2>/dev/null)" || return 1
       printf '%s\n' "${resp}" | naoko_core_s2_papers_to_tsv - "${aid}" 1 "${pg}" 2>/dev/null || return 1
-      naoko_parallel_status "${tid}" 100 "S2 p${pg}" ;;
+      naoko_parallel_status "${tid}" 100 "${stg}" ;;
     s2_full)
-      naoko_parallel_status "${tid}" 35 "S2 works"
+      stg="S2 works"; _NAOKO_HTTP_UI_STAGE="${stg}"; naoko_parallel_status "${tid}" 8 "${stg}"
       naoko_fetch_s2_works "${aid}" "${_NK_P_UA}" "${_NK_P_CK}" "${_NK_P_VDIR}" "${_NK_P_JAR}" || return 1
-      naoko_parallel_status "${tid}" 100 "S2 works" ;;
+      naoko_parallel_status "${tid}" 100 "${stg}" ;;
     gs_full)
-      naoko_parallel_status "${tid}" 35 "Scholar works"
+      stg="Scholar works"; _NAOKO_HTTP_UI_STAGE="${stg}"; naoko_parallel_status "${tid}" 8 "${stg}"
       naoko_fetch_gs_works "${aid}" "${_NK_P_UA}" "${_NK_P_CK}" "${_NK_P_VDIR}" "${nm}" "${_NK_P_JAR}" || return 1
-      naoko_parallel_status "${tid}" 100 "Scholar works" ;;
+      naoko_parallel_status "${tid}" 100 "${stg}" ;;
     llm_enr)
-      naoko_parallel_status "${tid}" 35 "CV search-LLM"
+      stg="CV search-LLM"; _NAOKO_HTTP_UI_STAGE="${stg}"; naoko_parallel_status "${tid}" 8 "${stg}"
       naoko_try_llm_enrichment "${_NK_P_FENG}" "${_NK_P_QLBL}" "${_NK_P_MAXK}" "${_NK_P_ORC}" "${_NK_P_AFF}" \
         "${_NK_P_FLD}" "${_NK_T1_STUBS}" "${_NK_P_BRW}" "${_NK_P_UA}" "${_NK_P_CK}" "${_NK_P_VDIR}" "${_NK_P_JAR}" \
         "${_NK_T1_SNIPS_DONE}" "${_NK_T1_SNIPS}" || true
-      naoko_parallel_status "${tid}" 100 "CV search-LLM" ;;
+      naoko_parallel_status "${tid}" 100 "${stg}" ;;
   esac
+  _NAOKO_HTTP_UI_TID=0
 }
 
 naoko_reassemble_oa_strat() {
@@ -816,7 +822,7 @@ naoko_assemble_live_batch() {
 }
 
 naoko_save_snapshot_bundle() {
-  local dest_path="$1" idx=1 total="${_NK_CAND_COUNT:-0}" wrem="" wline="" ht=""
+  local dest_path="$1" idx=1 total="${_NK_CAND_COUNT:-0}" wrem="" ht=""
   {
     printf '# NAOKO_SNAPSHOT_V1\n'
     while [[ "${idx}" -le "${total}" ]]; do
@@ -826,10 +832,9 @@ naoko_save_snapshot_bundle() {
         printf '# @HT_STRATA\t%d\t%s\n' "${idx}" "${ht}"
       fi
       wrem="${_NK_CAND_WORKS[${idx}]:-}"
-      while [[ -n "${wrem}" ]]; do
-        case "${wrem}" in *$'\n'*) wline="${wrem%%$'\n'*}"; wrem="${wrem#*$'\n'}" ;; *) wline="${wrem}"; wrem="" ;; esac
-        [[ -n "${wline}" ]] && printf '@WORK\t%d\t%s\n' "${idx}" "${wline}"
-      done
+      if [[ -n "${wrem}" ]]; then
+        printf '%s\n' "${wrem}" | LC_ALL=C awk -v i="${idx}" 'NF > 0 { printf "@WORK\t%d\t%s\n", i, $0 }'
+      fi
       idx=$((idx + 1))
     done
   } | naoko_core_write_export_file "${dest_path}" 0600
@@ -885,7 +890,7 @@ END {
 naoko_load_snapshot_bundle() {
   local snap_path="$1" user_seed="$2" max_k="${3:-${NAOKO_MODEL_MAX_CANDIDATES}}"
   naoko_tab_check_file_bounds "${snap_path}" || return 1
-  local hdr="" parsed="" rem="" line="" tag="" rest="" k=0 payload="" mr16="" sh=""
+  local hdr="" parsed="" mh_only="" rem="" line="" tag="" rest="" k=0 i=1 payload="" mr16="" sh=""
   hdr="$(naoko_tab_read_clean "${snap_path}" 256 1 || true)"
   hdr="${hdr%$'\n'}"; hdr="${hdr%$'\r'}"
   [[ "${hdr}" == "# NAOKO_SNAPSHOT_V1" ]] || {
@@ -900,23 +905,25 @@ naoko_load_snapshot_bundle() {
     return 1
   fi
   naoko_reset_batch_ram
-  rem="${parsed}"
+  mh_only="$(printf '%s\n' "${parsed}" | LC_ALL=C awk -F '\t' '$1 == "M" || $1 == "H" { print }')"
+  rem="${mh_only}"
   while [[ -n "${rem}" ]]; do
     case "${rem}" in *$'\n'*) line="${rem%%$'\n'*}"; rem="${rem#*$'\n'}" ;; *) line="${rem}"; rem="" ;; esac
     [[ -n "${line}" ]] || continue
     tag="${line%%$'\t'*}"; rest="${line#*$'\t'}"
     k="${rest%%$'\t'*}"; payload="${rest#*$'\t'}"
-    case "${tag}" in
-      M)
-        if [[ -n "${user_seed}" ]]; then
-          mr16="${payload%$'\t'*}"; naoko_core_tsv_split "${payload}"
-          sh="$(naoko_compute_seed_hex "${_NK_COLS[1]:-}" "${user_seed}" "${_NK_COLS[2]:-}")" || return 1
-          payload="${mr16}"$'\t'"${sh}"
-        fi
-        _NK_CAND_COUNT="${k}"; _NK_CAND_META[${k}]="${payload}"; _NK_CAND_WORKS[${k}]=""; _NK_CAND_HT[${k}]="0:0" ;;
-      H) _NK_CAND_HT[${k}]="${payload}" ;;
-      W) _NK_CAND_WORKS[${k}]="${_NK_CAND_WORKS[${k}]:+${_NK_CAND_WORKS[${k}]}$'\n'}${payload}" ;;
-    esac
+    if [[ "${tag}" == "M" ]]; then
+      if [[ -n "${user_seed}" ]]; then
+        mr16="${payload%$'\t'*}"; naoko_core_tsv_split "${payload}"
+        sh="$(naoko_compute_seed_hex "${_NK_COLS[1]:-}" "${user_seed}" "${_NK_COLS[2]:-}")" || return 1
+        payload="${mr16}"$'\t'"${sh}"
+      fi
+      _NK_CAND_COUNT="${k}"; _NK_CAND_META[${k}]="${payload}"; _NK_CAND_WORKS[${k}]=""; _NK_CAND_HT[${k}]="0:0"
+    elif [[ "${tag}" == "H" ]]; then _NK_CAND_HT[${k}]="${payload}"; fi
+  done
+  while [[ "${i}" -le "${_NK_CAND_COUNT}" ]]; do
+    _NK_CAND_WORKS[${i}]="$(printf '%s\n' "${parsed}" | LC_ALL=C awk -F '\t' -v tk="${i}" '$1 == "W" && ($2 + 0) == (tk + 0) { print substr($0, length($1) + length($2) + 3) }')"
+    i=$((i + 1))
   done
 }
 
@@ -1070,16 +1077,27 @@ naoko_validate_cli_mode() {
   return 0
 }
 
+naoko_default_session_dir() {
+  local xdg="${XDG_CONFIG_HOME:-}" home="${HOME:-}"
+  case "${xdg}" in /*) [[ "${xdg}" != "/" ]] && { printf '%s/naoko/sessions\n' "${xdg%/}"; return 0; } ;; esac
+  case "${home}" in /*) [[ "${home}" != "/" ]] && { printf '%s/.config/naoko/sessions\n' "${home%/}"; return 0; } ;; esac
+  printf '\n'
+}
+
 naoko_require_opt_arg() {
-  local flag="$1" argc="$2"
-  [[ "${argc}" -ge 2 ]] && return 0
-  naoko_core_log_err "Missing argument for ${flag}"
-  return 1
+  local flag="$1" argc="$2" val="${3-__MISSING__}"
+  if [[ "${argc}" -lt 2 || "${val}" == "__MISSING__" ]]; then
+    naoko_core_log_err "Missing argument for ${flag}"; return 1
+  fi
+  if [[ -z "${val}" ]]; then
+    naoko_core_log_err "Empty argument for ${flag}"; return 1
+  fi
+  return 0
 }
 
 naoko_parse_uint_opt() {
   local flag="$1" argc="$2" val="${3:-}" min_v="$4" max_v="$5"
-  naoko_require_opt_arg "${flag}" "${argc}" || return 1
+  naoko_require_opt_arg "${flag}" "${argc}" "${val}" || return 1
   if ! naoko_core_validate_uint_range "${val}" "${min_v}" "${max_v}"; then
     naoko_core_log_err "Invalid ${flag}: ${val} (expected integer in [${min_v}..${max_v}])"
     return 1
@@ -1089,7 +1107,7 @@ naoko_parse_uint_opt() {
 
 naoko_parse_validated_opt() {
   local flag="$1" argc="$2" raw="${3:-}" out=""
-  naoko_require_opt_arg "${flag}" "${argc}" || return 1
+  naoko_require_opt_arg "${flag}" "${argc}" "${raw}" || return 1
   case "${flag}" in
     -n|--name)        out="$(naoko_core_sanitize_name_query "${raw}" 2>/dev/null)" ;;
     --orcid)          out="$(naoko_core_validate_orcid "${raw}" 2>/dev/null)" ;;
@@ -1109,8 +1127,8 @@ naoko_parse_validated_opt() {
 naoko_main() {
   local name_q="" orcid_q="" oa_q="" aff_q="" cc_q="" fld_q="auto" fmt="text" quiet="0" pos_name="" from_file=""
   local save_snap="" from_snap="" deg_q="" pdoc_q="" hon_q="" py_q="" brd_q="" gr_q="" years_t="10" max_k="5" mc_runs="3000" user_seed="" forced_eng="" no_llm="0" browser_on="0"
-  local u_ua="" u_ck="" v_dir="${XDG_CONFIG_HOME:-${HOME:-}/.config}/naoko/sessions" from_browser="" ck_rc=0 snap_k="${NAOKO_MODEL_MAX_CANDIDATES}"
-  _NK_CLI_JOBS=""
+  local u_ua="" u_ck="" v_dir="" from_browser="" ck_rc=0 snap_k="${NAOKO_MODEL_MAX_CANDIDATES}"
+  _NK_CLI_JOBS=""; v_dir="$(naoko_default_session_dir)"
   while [[ $# -gt 0 ]]; do
     case "$1" in
       -h|--help)        naoko_usage; return "${NAOKO_EXIT_OK}" ;;
@@ -1122,9 +1140,9 @@ naoko_main() {
       -a|--affiliation) aff_q="$(naoko_parse_validated_opt "$1" "$#" "${2:-}")" || return "${NAOKO_EXIT_USAGE}"; shift 2 ;;
       -f|--field)       fld_q="$(naoko_parse_validated_opt "$1" "$#" "${2:-}")" || return "${NAOKO_EXIT_USAGE}"; shift 2 ;;
       --country)        cc_q="$(naoko_parse_validated_opt "$1" "$#" "${2:-}")" || return "${NAOKO_EXIT_USAGE}"; shift 2 ;;
-      --from-file)      naoko_require_opt_arg "$1" "$#" || return "${NAOKO_EXIT_USAGE}"; from_file="$2"; shift 2 ;;
-      --save-snapshot)  naoko_require_opt_arg "$1" "$#" || return "${NAOKO_EXIT_USAGE}"; save_snap="$2"; shift 2 ;;
-      --from-snapshot)  naoko_require_opt_arg "$1" "$#" || return "${NAOKO_EXIT_USAGE}"; from_snap="$2"; shift 2 ;;
+      --from-file)      naoko_require_opt_arg "$1" "$#" "${2:-}" || return "${NAOKO_EXIT_USAGE}"; from_file="$2"; shift 2 ;;
+      --save-snapshot)  naoko_require_opt_arg "$1" "$#" "${2:-}" || return "${NAOKO_EXIT_USAGE}"; save_snap="$2"; shift 2 ;;
+      --from-snapshot)  naoko_require_opt_arg "$1" "$#" "${2:-}" || return "${NAOKO_EXIT_USAGE}"; from_snap="$2"; shift 2 ;;
       --degree)         deg_q="$(naoko_parse_validated_opt "$1" "$#" "${2:-}")" || return "${NAOKO_EXIT_USAGE}"; shift 2 ;;
       --prof-doc)       pdoc_q="$(naoko_parse_validated_opt "$1" "$#" "${2:-}")" || return "${NAOKO_EXIT_USAGE}"; shift 2 ;;
       --honors)         hon_q="$(naoko_parse_validated_opt "$1" "$#" "${2:-}")" || return "${NAOKO_EXIT_USAGE}"; shift 2 ;;
@@ -1140,11 +1158,11 @@ naoko_main() {
       --engine)         forced_eng="$(naoko_parse_validated_opt "$1" "$#" "${2:-}")" || return "${NAOKO_EXIT_USAGE}"; shift 2 ;;
       --no-llm)         no_llm="1"; shift ;;
       --enable-browser-engines) browser_on="1"; shift ;;
-      --user-agent)     naoko_require_opt_arg "$1" "$#" || return "${NAOKO_EXIT_USAGE}"; u_ua="$2"; shift 2 ;;
-      --cookie-file)    naoko_require_opt_arg "$1" "$#" || return "${NAOKO_EXIT_USAGE}"; u_ck="$2"; shift 2 ;;
-      --from-browser)   naoko_require_opt_arg "$1" "$#" || return "${NAOKO_EXIT_USAGE}"; from_browser="$2"; shift 2 ;;
-      --session-dir)    naoko_require_opt_arg "$1" "$#" || return "${NAOKO_EXIT_USAGE}"; v_dir="$2"; shift 2 ;;
-      --format)         naoko_require_opt_arg "$1" "$#" || return "${NAOKO_EXIT_USAGE}"; fmt="$2"; shift 2 ;;
+      --user-agent)     naoko_require_opt_arg "$1" "$#" "${2:-}" || return "${NAOKO_EXIT_USAGE}"; u_ua="$2"; shift 2 ;;
+      --cookie-file)    naoko_require_opt_arg "$1" "$#" "${2:-}" || return "${NAOKO_EXIT_USAGE}"; u_ck="$2"; shift 2 ;;
+      --from-browser)   naoko_require_opt_arg "$1" "$#" "${2:-}" || return "${NAOKO_EXIT_USAGE}"; from_browser="$2"; shift 2 ;;
+      --session-dir)    naoko_require_opt_arg "$1" "$#" "${2:-}" || return "${NAOKO_EXIT_USAGE}"; v_dir="$2"; shift 2 ;;
+      --format)         naoko_require_opt_arg "$1" "$#" "${2:-}" || return "${NAOKO_EXIT_USAGE}"; fmt="$2"; shift 2 ;;
       --json)           fmt="json"; shift ;;
       -q|--quiet)       quiet="1"; shift ;;
       -v|--verbose)     export NAOKO_VERBOSE=1; shift ;;
@@ -1156,7 +1174,7 @@ naoko_main() {
   [[ -n "${name_q}" || -z "${pos_name}" ]] || name_q="$(naoko_parse_validated_opt "--name" 2 "${pos_name}")" || return "${NAOKO_EXIT_USAGE}"
   naoko_validate_cli_mode "${fmt}" "${from_snap}" "${from_file}" "${name_q}" "${orcid_q}" "${oa_q}" || return "$?"
   _NAOKO_RUNTIME_CLEANED=0; _NK_LIVE_COOKIE_JAR=""
-  trap 'naoko_cleanup_trap' EXIT; trap 'naoko_cleanup_trap; exit 130' INT; trap 'naoko_cleanup_trap; exit 143' TERM
+  trap 'naoko_cleanup_trap' EXIT; trap 'naoko_cleanup_trap; exit 129' HUP; trap 'naoko_cleanup_trap; exit 130' INT; trap 'naoko_cleanup_trap; exit 143' TERM
   if [[ -n "${from_browser}" ]]; then
     _NK_LIVE_COOKIE_JAR="$(naoko_cook_wire "${from_browser}" "-" "${quiet}" "${u_ck}")" || { ck_rc=$?; return "${ck_rc}"; }
   fi
