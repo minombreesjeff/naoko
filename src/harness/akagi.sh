@@ -1736,6 +1736,115 @@ akagi_suite_phase4_ui_modes() {
   case "${asc}|${asc_e}" in *"  / Paul Dirac           >---"*"  + Paul Dirac           ######################## 100.0%"*"|"*">---"*"  x Paul Dirac           >---"*) asc_ok="ok" ;; esac
   akagi_assert_eq "non-UTF-8 ASCII spinner + (+/x) ok/err marks & -q complete silence" "${asc_ok}:${q_out}" "ok:"
 }
+
+akagi_p45_big_worker() {
+  local t="$1"
+  LC_ALL=C awk -v tid="${t}" 'BEGIN {
+    for (i = 1; i <= 3200; i++) {
+      printf "W_%d_%d\t2024\t15\tarticle\tPhysical Review Letters\t1\t31\tquantum_field_theory_payload_%d\tA.Mercer|E.Rostova\n", tid, i, i
+    }
+  }'
+}
+
+akagi_p45_hang_worker() {
+  sleep 15 >/dev/null 2>&1 || true
+}
+
+akagi_suite_phase45_hardening() {
+  local wdir="$1" spid="" alive=0 big_j="" j_cnt="" j_nil="" frow="" brow="" p_plain="" p_ui="" mc_s=""
+  naoko_parallel_reset
+  _NP_TASK_WEIGHT[1]=10; _NP_TASK_WEIGHT[2]=20
+  naoko_parallel_run_pool 2 2 akagi_p45_big_worker 0 0 0
+  akagi_assert_cmd "parallel pool unpacks >280KiB payload via stdin without ARG_MAX E2BIG (M4/L3)" \
+    test "${#_NP_OUT[1]}" -gt 280000 -a "${#_NP_OUT[2]}" -gt 280000
+
+  (
+    naoko_parallel_reset
+    _NP_TASK_WEIGHT[1]=10; _NP_TASK_WEIGHT[2]=10
+    naoko_parallel_spawn_group 2 2 2 akagi_p45_hang_worker 0 0 >/dev/null
+  ) &
+  spid=$!
+  sleep 0.15
+  kill -TERM "${spid}" 2>/dev/null || true
+  wait "${spid}" 2>/dev/null || true
+  sleep 0.10
+  if kill -0 "${spid}" 2>/dev/null; then alive=1; fi
+  akagi_assert_eq "SIGTERM on parallel spawner reaps background workers cleanly (M1/M5)" "${alive}" "0"
+
+  big_j="$(LC_ALL=C awk 'BEGIN {
+    printf "{\"meta\":{\"count\":2200,\"nil\":null},\"results\":["
+    for (i = 1; i <= 2200; i++) printf "%s{\"id\":\"W%d\",\"year\":2024,\"title\":\"Esc \\\"q\\\" %d\"}", (i > 1 ? "," : ""), i, i
+    printf "]}"
+  }')"
+  j_cnt="$(printf '%s' "${big_j}" | naoko_json_get ".meta.count" -)"
+  j_nil="$(printf '%s' "${big_j}" | naoko_json_get ".meta.nil" -)"
+  akagi_assert_eq "O(B) single-line >110KiB JSON streams without 0x0a hang or SIGPIPE 141 (L2/S5)" \
+    "${j_cnt}:${j_nil}" "2200:"
+
+  frow="$(naoko_model_resolve_field "${REPO_ROOT}/src/config/fields.tsv" "physics_astronomy" "/dev/null")"
+  brow="$(naoko_model_compute_baseline "${wdir}/unc_mat.tsv" "${frow}" 2026 -1)"
+  p_plain="$(naoko_model_project_horizon "${wdir}/unc_mat.tsv" "${frow}" "${brow}" 2026 8 400 "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" 0)"
+  exec 4>"${wdir}/mc_ui.fd4"
+  p_ui="$(naoko_model_project_horizon "${wdir}/unc_mat.tsv" "${frow}" "${brow}" 2026 8 400 "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" 2)"
+  exec 4>&-
+  mc_s="$(LC_ALL=C awk -F '|' '$1 == "S" && $2 == "2" && $4 ~ /^MC: / { c++ } END { print (c >= 4 ? 1 : 0) }' "${wdir}/mc_ui.fd4")"
+  akagi_assert_eq "MC horizon streams live S|tid|pct|MC checkpoints to fd 4 with identical projection" \
+    "${mc_s}:$([[ "${p_ui}" == "${p_plain}" ]] && printf 'ok' || printf 'bad')" "1:ok"
+
+  akagi_suite_phase45_ui_and_env "${wdir}"
+}
+
+akagi_suite_phase45_ui_and_env() {
+  local wdir="$1" pcurl="${1}/pbar_curl.sh" c_s="" u_cols="" rc1=0 rc2=0 rc3=0 e_f=""
+  cat << 'EOF_PB' > "${pcurl}"
+#!/usr/bin/env bash
+if [[ "${1:-}" == "--help" ]]; then printf '%s\n' "--proto --tlsv1.2 --resolve --progress-bar"; exit 0; fi
+cat >/dev/null
+printf '\r####      20.0%%\r############## 65.0%%\r######################## 100.0%%\r' >&2
+printf '{"ok":1}\n__NAOKO_HTTP_STATUS__:200'
+EOF_PB
+  chmod +x "${pcurl}"
+  (
+    NAOKO_CURL_BIN="${pcurl}"; _NAOKO_HTTP_UI_TID=4; _NAOKO_HTTP_UI_STAGE="OpenAlex p1"
+    _NP_PIPE_ACTIVE=1; _NAOKO_UI_TTY=1
+    exec 4>"${wdir}/curl_ui.fd4"
+    naoko_http_exec_once "${pcurl}" 'url = "https://api.openalex.org/works"' 1048576 "--max-redirs" "0"
+    exec 4>&-
+    [[ "${_NH_LAST_RAW}" == $'{"ok":1}\n__NAOKO_HTTP_STATUS__:200' ]]
+  )
+  c_s="$(LC_ALL=C awk -F '|' '$1 == "S" && $2 == "4" && $4 == "OpenAlex p1" { c++ } END { print (c >= 2 ? 1 : 0) }' "${wdir}/curl_ui.fd4")"
+  akagi_assert_eq "curl --progress-bar stderr \\r frames demux into fd 4 S|tid|pct|stage packets" "${c_s}" "1"
+
+  u_cols="$( ( LC_ALL="" LC_CTYPE="" LANG="en_US.UTF-8" NAOKO_UI_FORCE_TTY=1 NO_COLOR=1
+    naoko_ui_init 0; _UI_DET_PRESET[1]=1
+    naoko_ui_bottle_start 1 "Kurt Gödel" 2>/dev/null
+    naoko_ui_bottle_update 1 50 "OpenAlex page 1 of 5 extra long stage" 2>/dev/null
+    naoko_ui_format_lane_var 1
+    _U_LN="${_UI_LINE_BUF}" LC_ALL=C awk 'BEGIN {
+      for (i = 1; i <= 255; i++) ord[sprintf("%c", i)] = i
+      s = ENVIRON["_U_LN"]; n = length(s); cols = 0; i = 1
+      while (i <= n) {
+        b = ord[substr(s, i, 1)] + 0
+        cl = (b >= 240) ? 4 : ((b >= 224) ? 3 : ((b >= 192) ? 2 : 1))
+        cols++; i += cl
+      }
+      printf "%d", cols
+    }' </dev/null ) )"
+  akagi_assert_eq "UTF-8 label & clipped stage stay <=78 display columns on 80x24 TTY (C2)" "${u_cols}" "78"
+
+  akagi_assert_cmd "clean env -i (unset HOME/TMPDIR/TERM/LANG) runs --from-file cleanly" \
+    env -i PATH="${PATH}" NAOKO_CURRENT_YEAR=2026 NO_COLOR=1 \
+    bash "${NAOKO_BIN}" "Paul Dirac" --from-file "${wdir}/in.bib" --field theoretical_physics --years 5 --mc-runs 100 -q
+  akagi_assert_fails "clean env -i --from-browser lynx rejects unset HOME without probing / (S3)" \
+    env -i PATH="${PATH}" NO_COLOR=1 bash "${NAOKO_BIN}" "Alex Mercer" --from-browser lynx --no-llm -q
+
+  rc1=0; e_f="$(bash "${NAOKO_BIN}" "Alex Mercer" --from-file "" 2>&1 >/dev/null)" || rc1=$?
+  rc2=0; bash "${NAOKO_BIN}" "Alex Mercer" --from-snapshot "" -q >/dev/null 2>&1 || rc2=$?
+  rc3=0; bash "${NAOKO_BIN}" "Alex Mercer" --save-snapshot "" -q >/dev/null 2>&1 || rc3=$?
+  akagi_assert_eq "empty-string --from-file/--from-snapshot/--save-snapshot fail closed exit 2 (T4/C4)" \
+    "${rc1}:${rc2}:${rc3}:${e_f}" "2:2:2:[ERROR] Empty argument for --from-file"
+}
+
 akagi_assert_safe_wdir() {
   local d="${1:-}"
   [[ -n "${d}" && "${d}" == "${_AKAGI_TMP}" && "${d}" != "/" && "${d}" != "${REPO_ROOT}" ]] || exit 1
@@ -1775,6 +1884,7 @@ akagi_main() {
   akagi_run_suite "phase3_kernels" akagi_suite_phase3_kernels "${_AKAGI_TMP}"
   akagi_run_suite "phase4_parallel" akagi_suite_phase4_parallel "${_AKAGI_TMP}"
   akagi_run_suite "phase4_ui" akagi_suite_phase4_ui "${_AKAGI_TMP}"
+  akagi_run_suite "phase45_hardening" akagi_suite_phase45_hardening "${_AKAGI_TMP}"
 
   printf '1..%d\n' "${_AKAGI_TOTAL}"
   printf '# SUMMARY: total=%d pass=%d fail=%d skip=%d\n' \
