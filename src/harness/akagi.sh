@@ -43,11 +43,12 @@ akagi_parse_args() {
 }
 
 akagi_parse_args "$@"
-NAOKO_BIN="${_AKAGI_BIN_OVERRIDE:-${REPO_ROOT}/src/main.sh}"
-if [[ ! -f "${NAOKO_BIN}" && -f "${REPO_ROOT}/naoko" ]]; then
-  NAOKO_BIN="${REPO_ROOT}/naoko"
+_AKAGI_TARGET_BIN="${_AKAGI_BIN_OVERRIDE:-${REPO_ROOT}/src/main.sh}"
+if [[ ! -f "${_AKAGI_TARGET_BIN}" && -f "${REPO_ROOT}/naoko" ]]; then
+  _AKAGI_TARGET_BIN="${REPO_ROOT}/naoko"
 fi
-readonly NAOKO_BIN
+readonly _AKAGI_TARGET_BIN
+NAOKO_BIN="${_AKAGI_TARGET_BIN}"
 
 source "${REPO_ROOT}/src/lib/core.sh"
 source "${REPO_ROOT}/src/lib/crypto.sh"
@@ -143,7 +144,7 @@ akagi_print_banner() {
   awk_bin="$(command -v awk 2>/dev/null || printf 'awk')"
   curl_ver="$(LC_ALL=C curl --version 2>/dev/null | LC_ALL=C awk 'NR==1{print;exit}' || printf 'curl-unknown')"
   printf 'TAP version 13\n'
-  printf '# harness   : src/harness/akagi.sh (naoko %s | target: %s)\n' "${NAOKO_VERSION}" "${NAOKO_BIN}"
+  printf '# harness   : src/harness/akagi.sh (naoko %s | target: %s)\n' "${NAOKO_VERSION}" "${_AKAGI_TARGET_BIN}"
   printf '# host_os   : %s\n' "${os_info}"
   printf '# bash_ver  : %s\n' "${bash_ver}"
   printf '# awk_path  : %s\n' "${awk_bin}"
@@ -152,7 +153,7 @@ akagi_print_banner() {
 
 akagi_suite_static_and_config() {
   local f="" bname="" bad_fn="" f_cnt=""
-  for f in "${NAOKO_BIN}" "${REPO_ROOT}/src/main.sh" "${REPO_ROOT}/src/frontend.sh" \
+  for f in "${_AKAGI_TARGET_BIN}" "${REPO_ROOT}/src/main.sh" "${REPO_ROOT}/src/frontend.sh" \
        "${REPO_ROOT}/src/harness/akagi.sh" \
        "${REPO_ROOT}/src/lib/core.sh" "${REPO_ROOT}/src/lib/crypto.sh" \
        "${REPO_ROOT}/src/lib/compress.sh" "${REPO_ROOT}/src/lib/math.sh" \
@@ -1901,6 +1902,68 @@ akagi_suite_phase45_browser_ua() {
   fi
 }
 
+akagi_write_aoe_curl() {
+  local dest="$1"
+  { printf '#!/usr/bin/env bash\nif [[ "${1:-}" == "--help" ]]; then printf "%%s\\n" "--proto --tlsv1.2 --resolve"; exit 0; fi\n%s\n' "${_AK_MCURL_HDR}"
+    cat << 'EOF_ACURL'
+cfg="$(cat)"
+case "${cfg}" in
+  *'authors/A202'*)
+    _m_out 200 '{"id":"https://openalex.org/A202","display_name":"Alex Mercer","works_count":2,"cited_by_count":20,"summary_stats":{"h_index":2},"topics":[{"display_name":"Quantum","field":{"id":"https://openalex.org/fields/31"}}]}' ;;
+  *'authors?search=Alex%20Mercer'*'page=1'*)
+    if [[ "${MOCK_POOL_THREE:-0}" == "1" ]]; then
+      _m_out 200 '{"results":[{"id":"https://openalex.org/A101","display_name":"Alex Mercer","works_count":2,"cited_by_count":30,"summary_stats":{"h_index":2},"topics":[{"display_name":"Quantum","field":{"id":"https://openalex.org/fields/31"}}]},{"id":"https://openalex.org/A202","display_name":"Alex Mercer","works_count":2,"cited_by_count":20,"summary_stats":{"h_index":2},"topics":[{"display_name":"Quantum","field":{"id":"https://openalex.org/fields/31"}}]},{"id":"https://openalex.org/A303","display_name":"Alex Mercer","works_count":2,"cited_by_count":15,"summary_stats":{"h_index":2},"topics":[{"display_name":"Quantum","field":{"id":"https://openalex.org/fields/31"}}]}]}'
+    fi
+    _m_out 200 '{"results":[{"id":"https://openalex.org/A101","display_name":"Alex Mercer","works_count":2,"cited_by_count":30,"summary_stats":{"h_index":2},"topics":[{"display_name":"Quantum","field":{"id":"https://openalex.org/fields/31"}}]},{"id":"https://openalex.org/A202","display_name":"Alex Mercer","works_count":2,"cited_by_count":20,"summary_stats":{"h_index":2},"topics":[{"display_name":"Quantum","field":{"id":"https://openalex.org/fields/31"}}]},{"id":"https://openalex.org/A303","display_name":"Alex Mercer","works_count":2,"cited_by_count":15,"summary_stats":{"h_index":2},"topics":[{"display_name":"Quantum","field":{"id":"https://openalex.org/fields/31"}}]},{"id":"https://openalex.org/A404","display_name":"Alex Mercer","works_count":2,"cited_by_count":10,"summary_stats":{"h_index":2},"topics":[{"display_name":"Quantum","field":{"id":"https://openalex.org/fields/31"}}]}]}' ;;
+  *'authors?search='*|*'author/search'*) _m_out 200 '{"results":[],"data":[]}' ;;
+  *'filter=author.id:A202'*) _m_out 503 '{"error":"down"}' ;;
+  *'filter=author.id:A101'*|*'filter=author.id:A303'*|*'filter=author.id:A404'*)
+    [[ "${MOCK_ALL_FAIL:-0}" == "1" ]] && _m_out 503 '{"error":"down"}'
+    _m_out 200 '{"results":[{"id":"https://openalex.org/W1","publication_year":2023,"cited_by_count":18,"type":"article","primary_location":{"source":{"display_name":"PRX Quantum"}},"primary_topic":{"display_name":"qubits","field":{"id":"https://openalex.org/fields/31"}}},{"id":"https://openalex.org/W2","publication_year":2025,"cited_by_count":7,"type":"article","primary_location":{"source":{"display_name":"Quantum"}},"primary_topic":{"display_name":"qubits","field":{"id":"https://openalex.org/fields/31"}}}]}' ;;
+esac
+_m_out 404 '{}'
+EOF_ACURL
+  } > "${dest}"
+  chmod +x "${dest}"
+}
+
+akagi_suite_abort_on_error() {
+  local wdir="$1" acurl="${1}/aoe_curl.sh" j_rep="" ids_rep="" j_part="" ids_part=""
+  local rc_strict=0 rc_all=0 rc_det=0 e_strict=""
+  akagi_write_aoe_curl "${acurl}"
+
+  j_rep="$(NAOKO_CURL_BIN="${acurl}" NAOKO_HTTP_MOCK_DNS_IP="104.18.12.34" NAOKO_HTTP_FAST_TEST=1 \
+    NAOKO_CURRENT_YEAR=2026 NO_COLOR=1 \
+    bash "${_AKAGI_TARGET_BIN}" "Alex Mercer" -k 3 --no-llm --years 6 --mc-runs 150 --json -q)"
+  ids_rep="$(printf '%s\n' "${j_rep}" | naoko_json_query_table ".candidates" "candidate_id" - | tr '\n' ',')"
+  akagi_assert_eq "default name search replaces failed A202 with unseen 4th candidate A404" \
+    "${ids_rep}" "A101,A303,A404,"
+
+  j_part="$(MOCK_POOL_THREE=1 NAOKO_CURL_BIN="${acurl}" NAOKO_HTTP_MOCK_DNS_IP="104.18.12.34" \
+    NAOKO_HTTP_FAST_TEST=1 NAOKO_CURRENT_YEAR=2026 NO_COLOR=1 \
+    bash "${_AKAGI_TARGET_BIN}" "Alex Mercer" -k 3 --no-llm --years 6 --mc-runs 150 --json -q)"
+  ids_part="$(printf '%s\n' "${j_part}" | naoko_json_query_table ".candidates" "candidate_id" - | tr '\n' ',')"
+  akagi_assert_eq "default name search concludes cleanly with 2 profiles when reserve pool exhausted" \
+    "${ids_part}" "A101,A303,"
+
+  rc_all=0
+  MOCK_ALL_FAIL=1 NAOKO_CURL_BIN="${acurl}" NAOKO_HTTP_MOCK_DNS_IP="104.18.12.34" \
+    NAOKO_HTTP_FAST_TEST=1 NO_COLOR=1 \
+    bash "${_AKAGI_TARGET_BIN}" "Alex Mercer" -k 3 --no-llm -q >/dev/null 2>&1 || rc_all=$?
+  akagi_assert_eq "default name search exits 1 when all discovered candidates fail" "${rc_all}" "1"
+
+  rc_strict=0
+  e_strict="$(NAOKO_CURL_BIN="${acurl}" NAOKO_HTTP_MOCK_DNS_IP="104.18.12.34" NAOKO_HTTP_FAST_TEST=1 \
+    NO_COLOR=1 bash "${_AKAGI_TARGET_BIN}" "Alex Mercer" -k 3 --abort-on-error --no-llm -q 2>&1 >/dev/null)" || rc_strict=$?
+  akagi_assert_eq "--abort-on-error terminates batch immediately when 1 of 3 candidates fails" \
+    "${rc_strict}:${e_strict}" "1:[ERROR] Retrieval failed while fetching works for candidate: A202"
+
+  rc_det=0
+  NAOKO_CURL_BIN="${acurl}" NAOKO_HTTP_MOCK_DNS_IP="104.18.12.34" NAOKO_HTTP_FAST_TEST=1 NO_COLOR=1 \
+    bash "${_AKAGI_TARGET_BIN}" --openalex A202 --no-llm -q >/dev/null 2>&1 || rc_det=$?
+  akagi_assert_eq "deterministic --openalex lookup aborts on error even without --abort-on-error" "${rc_det}" "1"
+}
+
 akagi_assert_safe_wdir() {
   local d="${1:-}"
   [[ -n "${d}" && "${d}" == "${_AKAGI_TMP}" && "${d}" != "/" && "${d}" != "${REPO_ROOT}" ]] || exit 1
@@ -1919,6 +1982,10 @@ akagi_main() {
   export NO_COLOR=1
   _AKAGI_TMP="$(naoko_core_mktemp_dir)"
   readonly _AKAGI_TMP
+  printf '#!/usr/bin/env bash\nexec bash "%s" --abort-on-error "$@"\n' "${_AKAGI_TARGET_BIN}" > "${_AKAGI_TMP}/naoko_aoe.sh"
+  chmod +x "${_AKAGI_TMP}/naoko_aoe.sh"
+  NAOKO_BIN="${_AKAGI_TMP}/naoko_aoe.sh"
+  readonly NAOKO_BIN
   akagi_print_banner
   akagi_run_suite "static" akagi_suite_static_and_config
   akagi_run_suite "core" akagi_suite_core "${_AKAGI_TMP}"
@@ -1941,6 +2008,7 @@ akagi_main() {
   akagi_run_suite "phase4_parallel" akagi_suite_phase4_parallel "${_AKAGI_TMP}"
   akagi_run_suite "phase4_ui" akagi_suite_phase4_ui "${_AKAGI_TMP}"
   akagi_run_suite "phase45_hardening" akagi_suite_phase45_hardening "${_AKAGI_TMP}"
+  akagi_run_suite "abort_on_error" akagi_suite_abort_on_error "${_AKAGI_TMP}"
 
   printf '1..%d\n' "${_AKAGI_TOTAL}"
   printf '# SUMMARY: total=%d pass=%d fail=%d skip=%d\n' \
