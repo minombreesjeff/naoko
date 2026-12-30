@@ -731,7 +731,11 @@ naoko_cook_collect_chrome_stores() {
 }
 
 naoko_cook_resolve_stores() {
-  local browser="$1" p="" list=""
+  local browser="$1" p="" list="" h_chk="${HOME:-}"
+  if [[ -z "${h_chk}" || "${h_chk}" == "/" || "${h_chk#/}" == "${h_chk}" ]]; then
+    naoko_core_log_err "cookie_store_not_found_for_${browser}"
+    return 1
+  fi
   case "${browser}" in
     lynx)
       for p in "${HOME:-}/.lynx_cookies" "${HOME:-}/lynx_cookies"; do
@@ -803,18 +807,15 @@ naoko_cook_chrome_finalize() {
 _NCK_CAP_OUT=""
 _NCK_CAP_ERR=""
 naoko_cook_capture_ram() {
-  local comb="" rc=0 rem="" ln=""
+  local comb="" rc=0 out_x="" err_x=""
   _NCK_CAP_OUT=""; _NCK_CAP_ERR=""
   comb="$({ { "$@" | LC_ALL=C awk '{ print "O:" $0 }' >&3; } 2>&1 \
     | LC_ALL=C awk '{ print "E:" $0 }'; } 3>&1)" || rc=$?
-  rem="${comb}"
-  while [[ -n "${rem}" ]]; do
-    case "${rem}" in *$'\n'*) ln="${rem%%$'\n'*}"; rem="${rem#*$'\n'}" ;; *) ln="${rem}"; rem="" ;; esac
-    case "${ln}" in
-      O:*) _NCK_CAP_OUT="${_NCK_CAP_OUT}${ln#O:}"$'\n' ;;
-      E:*) _NCK_CAP_ERR="${_NCK_CAP_ERR}${ln#E:}"$'\n' ;;
-    esac
-  done
+  if [[ -n "${comb}" ]]; then
+    out_x="$(printf '%s\n' "${comb}" | LC_ALL=C awk '/^O:/{ print substr($0, 3) } END { printf "X" }')"
+    err_x="$(printf '%s\n' "${comb}" | LC_ALL=C awk '/^E:/{ print substr($0, 3) } END { printf "X" }')"
+    _NCK_CAP_OUT="${out_x%X}"; _NCK_CAP_ERR="${err_x%X}"
+  fi
   return "${rc}"
 }
 

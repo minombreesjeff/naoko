@@ -12,6 +12,8 @@ readonly NAOKO_HTTP_HARD_MAX_BYTES=4194304
 readonly NAOKO_HTTP_HARD_MAX_RETRIES=5
 readonly NAOKO_HTTP_SKIP_NO_AUTH=10
 readonly NAOKO_HTTP_NOT_FOUND=11
+_NAOKO_HTTP_UI_TID=0
+_NAOKO_HTTP_UI_STAGE=""
 
 # RFC 3986 UTF-8 percent-encoder in pure POSIX awk (builds 0..255 octet map under LC_ALL=C).
 readonly _NAOKO_HTTP_AWK_URLENC='
@@ -477,7 +479,7 @@ naoko_http_load_engine_row_flat() {
   tbl="$(printf '%s\n' "${flat}" | naoko_json_table_flat ".engines" "${ecols}")" || return 1
   printf '%s\n' "${tbl}" | _NH_ID="${engine_id}" LC_ALL=C awk -F '\t' '
     BEGIN { t = ENVIRON["_NH_ID"]; found = 0 }
-    $1 == t { print $0; found = 1; exit 0 }
+    !found && $1 == t { print $0; found = 1 }
     END { if (!found) exit 1 }'
 }
 
@@ -486,7 +488,7 @@ naoko_http_load_engine_row() {
   if [[ -n "${_NAOKO_HTTP_ENG_TBL}" && ( "${src}" == "@ram" || "${src}" == "${_NAOKO_HTTP_ENG_SRC}" || "${src}" == "${NAOKO_CONFIG_ENGINES:-}" ) ]]; then
     printf '%s\n' "${_NAOKO_HTTP_ENG_TBL}" | _NH_ID="${eng_id}" LC_ALL=C awk -F '\t' '
       BEGIN { t = ENVIRON["_NH_ID"]; found = 0 }
-      $1 == t { print $0; found = 1; exit 0 }
+      !found && $1 == t { print $0; found = 1 }
       END { if (!found) exit 1 }'
     return $?
   fi
@@ -584,6 +586,49 @@ END {
 }
 '
 
+readonly _NAOKO_HTTP_AWK_CURL_PROG='
+BEGIN {
+  RS = "\r"; last_p = 8
+  stg = ENVIRON["_NH_STG"]; gsub(/[[:cntrl:]|]/, " ", stg); stg = substr(stg, 1, 40)
+}
+{
+  n = split($0, L, "\n")
+  for (i = 1; i <= n; i++) {
+    seg = L[i]
+    if (match(seg, /[0-9]+(\.[0-9]+)?%/)) {
+      vs = substr(seg, RSTART, RLENGTH - 1) + 0.0
+      pct = 10 + ((vs * 78) - ((vs * 78) % 100)) / 100
+      if (pct > 88) { pct = 88 }
+      if (pct >= last_p + 2) { last_p = pct; printf "S|%d|%d|%s\n", tid, pct, stg; fflush() }
+    } else if (index(seg, "#") > 0 && last_p < 82) {
+      last_p += 6; if (last_p > 82) { last_p = 82 }
+      printf "S|%d|%d|%s\n", tid, last_p, stg; fflush()
+    }
+  }
+}
+'
+
+_NH_LAST_RAW=""
+naoko_http_exec_once() {
+  local curl_bin="$1" cfg_stdin="$2" max_b="$3" rc=0
+  shift 3
+  _NH_LAST_RAW=""
+  if [[ "${_NAOKO_HTTP_UI_TID:-0}" -gt 0 && "${_NP_PIPE_ACTIVE:-0}" -eq 1 && "${_NAOKO_UI_TTY:-0}" -eq 1 ]] \
+     && naoko_http_curl_supports_flag "--progress-bar"; then
+    _NH_LAST_RAW="$(exec 5>&1; { printf '%s\n' "${cfg_stdin}" \
+      | "${curl_bin}" --progress-bar "$@" --config - 2>&3 \
+      | LC_ALL=C od -An -v -tx1 2>/dev/null \
+      | LC_ALL=C awk -v cap="${max_b}" "${_NAOKO_HTTP_AWK_STREAM_GUARD}"; } 3>&1 >&5 \
+      | _NH_STG="${_NAOKO_HTTP_UI_STAGE:-downloading}" LC_ALL=C awk \
+        -v tid="${_NAOKO_HTTP_UI_TID}" "${_NAOKO_HTTP_AWK_CURL_PROG}" >&4)" || rc=$?
+    return "${rc}"
+  fi
+  _NH_LAST_RAW="$(printf '%s\n' "${cfg_stdin}" | "${curl_bin}" --silent --show-error "$@" --config - 2>/dev/null \
+    | LC_ALL=C od -An -v -tx1 2>/dev/null \
+    | LC_ALL=C awk -v cap="${max_b}" "${_NAOKO_HTTP_AWK_STREAM_GUARD}")" || rc=$?
+  return "${rc}"
+}
+
 naoko_http_send() {
   local method="${1:-GET}" url="${2:-}" host="${3:-}" allowed_nl="${4:-}"
   local accept_hdr="${5:-application/json}" content_type="${6:-}" auth_line="${7:-}"
@@ -599,7 +644,7 @@ naoko_http_send() {
   pinned_ip="$(naoko_http_resolve_and_pin_ip "${host}")" || return 1
   cfg_stdin="$(naoko_http_build_cfg_stdin "${method}" "${url}" "${accept_hdr}" "${content_type}" "${sess_cfg}" "${auth_line}" "${post_arg}")" || return 1
 
-  local curl_args=( "--silent" "--show-error" "--max-redirs" "0" "--connect-timeout" "${conn_to}" "--max-time" "${max_to}" "--max-filesize" "${max_b}" "-w" "\n__NAOKO_HTTP_STATUS__:%{http_code}" )
+  local curl_args=( "--max-redirs" "0" "--connect-timeout" "${conn_to}" "--max-time" "${max_to}" "--max-filesize" "${max_b}" "-w" "\n__NAOKO_HTTP_STATUS__:%{http_code}" )
   naoko_http_curl_supports_flag "--proto" && curl_args=( "${curl_args[@]}" "--proto" "=https" )
   naoko_http_curl_supports_flag "--tlsv1.2" && curl_args=( "${curl_args[@]}" "--tlsv1.2" )
   if [[ -n "${pinned_ip}" ]] && naoko_http_curl_supports_flag "--resolve"; then
@@ -609,9 +654,8 @@ naoko_http_send() {
   local attempt=0 max_attempts=$((max_ret + 1)) raw="" body="" http_code="" curl_rc=0
   while [[ "${attempt}" -lt "${max_attempts}" ]]; do
     attempt=$((attempt + 1)); curl_rc=0; raw=""
-    raw="$(printf '%s\n' "${cfg_stdin}" | "${curl_bin}" "${curl_args[@]}" --config - 2>/dev/null \
-      | LC_ALL=C od -An -v -tx1 2>/dev/null \
-      | LC_ALL=C awk -v cap="${max_b}" "${_NAOKO_HTTP_AWK_STREAM_GUARD}")" || curl_rc=$?
+    naoko_http_exec_once "${curl_bin}" "${cfg_stdin}" "${max_b}" "${curl_args[@]}" || curl_rc=$?
+    raw="${_NH_LAST_RAW}"
     if [[ "${curl_rc}" -eq 65 || "${curl_rc}" -eq 63 ]]; then
       printf 'ERR\tES5\thttp_response_exceeded_%d_bytes\n' "${max_b}" >&2; return 1
     fi
@@ -629,6 +673,7 @@ naoko_http_send() {
         fi ;;
       404) [[ "${curl_rc}" -eq 0 ]] && return "${NAOKO_HTTP_NOT_FOUND}"; break ;;
       429|500|502|503|504|"000"|"")
+        if [[ "${curl_rc}" -eq 127 ]]; then break; fi
         if [[ "${attempt}" -lt "${max_attempts}" ]]; then naoko_http_sleep_backoff_ms "${attempt}" 600 5000; continue; fi ;;
       *) printf 'ERR\tEHTTP\tengine_host_%s_http_%s\n' "${host}" "${http_code}" >&2; return 1 ;;
     esac

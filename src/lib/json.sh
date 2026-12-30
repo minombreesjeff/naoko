@@ -157,7 +157,7 @@ function _nj_feed_line(line,    len, pos, ch, sbuf, closed, sc, ec, cp, cp2, res
     }
 
     if (expect != "VALUE" && expect != "ARR_VAL_OR_END") { _nj_fail(4) }
-    rest = substr(line, pos)
+    rest = substr(line, pos, 64)
     if (substr(rest, 1, 4) == "true" && substr(rest, 5, 1) !~ /[a-zA-Z0-9_+-]/) {
       if (depth > 0 && st_kind[depth] == "A") { st_cnt[depth]++ }
       _nj_emit("boolean", "true"); _nj_after_value(); pos += 4; continue
@@ -170,8 +170,9 @@ function _nj_feed_line(line,    len, pos, ch, sbuf, closed, sc, ec, cp, cp2, res
       if (depth > 0 && st_kind[depth] == "A") { st_cnt[depth]++ }
       _nj_emit("null", "null"); _nj_after_value(); pos += 4; continue
     }
+    if (length(rest) == 64 && rest ~ /^[-0-9.eE+]+$/) { rest = substr(line, pos, 512) }
     if (match(rest, /^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?/)) {
-      ntok = substr(rest, 1, RLENGTH); nxt = substr(rest, RLENGTH + 1, 1)
+      ntok = substr(rest, 1, RLENGTH); nxt = substr(line, pos + RLENGTH, 1)
       if (nxt != "" && nxt !~ /^[ \t\r,\]\}]$/) { _nj_fail(4) }
       if (depth > 0 && st_kind[depth] == "A") { st_cnt[depth]++ }
       _nj_emit("number", ntok); _nj_after_value(); pos += RLENGTH; continue
@@ -183,7 +184,8 @@ function _nj_feed_line(line,    len, pos, ch, sbuf, closed, sc, ec, cp, cp2, res
 BEGIN {
   for (i = 1; i <= 31; i++) { _nj_ctrl[sprintf("%c", i)] = i }
   for (i = 1; i <= 255; i++) { _nj_hmap[sprintf("%02x", i)] = sprintf("%c", i) }
-  depth = 0; expect = "VALUE"; root_done = 0; total_bytes = 0; err_code = 0; lbuf = ""
+  depth = 0; expect = "VALUE"; root_done = 0; total_bytes = 0; err_code = 0
+  lbuf = ""; sbuf_in = ""; in_str = 0; esc_b = 0
 }
 
 {
@@ -192,16 +194,36 @@ BEGIN {
   if ((hlen % 2) != 0) { _nj_fail(4) }
   total_bytes += hlen / 2
   if (total_bytes > max_bytes) { _nj_fail(2) }
+  row_b = ""
   for (hi = 1; hi < hlen; hi += 2) {
     hx = substr(raw_h, hi, 2)
     if (hx == "00" || !(hx in _nj_hmap)) { _nj_fail(4) }
-    if (hx == "0a") { _nj_feed_line(lbuf); lbuf = "" }
-    else { lbuf = lbuf _nj_hmap[hx] }
+    if (in_str) {
+      if (esc_b) { esc_b = 0 }
+      else if (hx == "5c") { esc_b = 1 }
+      else if (hx == "22") { in_str = 0 }
+      row_b = row_b _nj_hmap[hx]
+    } else {
+      if (hx == "22") { in_str = 1; row_b = row_b "\"" }
+      else if (hx == "0a") {
+        lbuf = lbuf sbuf_in row_b; sbuf_in = ""; row_b = ""
+        _nj_feed_line(lbuf); lbuf = ""
+      } else {
+        row_b = row_b _nj_hmap[hx]
+        if ((length(lbuf) + length(sbuf_in) + length(row_b)) >= 4096 && (hx == "2c" || hx == "7d" || hx == "5d" || hx == "20" || hx == "09" || hx == "0d")) {
+          lbuf = lbuf sbuf_in row_b; sbuf_in = ""; row_b = ""
+          _nj_feed_line(lbuf); lbuf = ""
+        }
+      }
+    }
   }
+  sbuf_in = sbuf_in row_b
+  if (length(sbuf_in) >= 2048) { lbuf = lbuf sbuf_in; sbuf_in = "" }
 }
 
 END {
   if (err_code != 0) { exit err_code }
+  lbuf = lbuf sbuf_in; sbuf_in = ""
   if (lbuf != "") { _nj_feed_line(lbuf); lbuf = "" }
   if (err_code != 0) { exit err_code }
   if (!root_done || depth != 0 || expect != "END") { exit 4 }
@@ -230,6 +252,7 @@ readonly _NAOKO_JSON_AWK_ESCAPE='
 BEGIN {
   for (i = 1; i <= 31; i++) { ctrl[sprintf("%c", i)] = i }
   raw = ENVIRON["_NJ_RAW"]
+  if (quoted == 1) { printf "\"" }
   out = ""; n = length(raw)
   for (i = 1; i <= n; i++) {
     c = substr(raw, i, 1)
@@ -242,8 +265,9 @@ BEGIN {
     else if (c == "\f") { out = out "\\f" }
     else if (c in ctrl) { out = out sprintf("\\u%04x", ctrl[c]) }
     else                { out = out c }
+    if (length(out) >= 2048) { printf "%s", out; out = "" }
   }
-  if (quoted == 1) { printf "\"%s\"\n", out } else { printf "%s\n", out }
+  if (quoted == 1) { printf "%s\"\n", out } else { printf "%s\n", out }
 }
 '
 
@@ -481,12 +505,11 @@ naoko_json_get_flat() {
   [[ -n "${target_path}" ]] || { printf 'ERR\tEINVAL\tempty_json_path\n' >&2; return 1; }
   _NJ_PATH="${target_path}" LC_ALL=C awk -F '\t' "${_NAOKO_JSON_AWK_UNESCAPE}"'
   BEGIN { tp = ENVIRON["_NJ_PATH"]; found = 0 }
-  $1 == tp {
+  !found && $1 == tp {
     found = 1
-    if ($2 == "null") { printf ""; exit 0 }
+    if ($2 == "null") { printf ""; next }
     raw_v = substr($0, length($1) + length($2) + 3)
     printf "%s\n", _nj_unesc(raw_v)
-    exit 0
   }
   END { if (!found) { exit 1 } }'
 }
@@ -549,6 +572,7 @@ naoko_json_sanitize_untrusted() {
       else if (c == ">")  { out = out "&gt;" }
       else if (c in ctrl) { out = out " " }
       else                { out = out c }
+      if (length(out) >= 2048) { printf "%s", out; out = "" }
     }
     printf "%s", out
   }' </dev/null

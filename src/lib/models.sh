@@ -60,7 +60,7 @@ function _nmod_superdomain(asjc,    id) {
 
 # Citation rank-order solver for h-index, g-index, i10-index, and total citations (requires lib/math.sh).
 readonly _NAOKO_MODELS_AWK_CITRANK='
-function _nmod_calc_h_g_i10(cits_arr, cnt, out_m,    i, v, cv, k_hi, sum_hi, rank, h, g, cum, i10, tot, max_b, mh, disc, rp, ms, mg, hist) {
+function _nmod_calc_h_g_i10(cits_arr, cnt, out_m,    i, v, cv, k_hi, sum_hi, rank, h, g, cum, i10, tot, max_b, mh, disc, rp, ms, mg) {
   if (cnt <= 0) {
     out_m["h"] = 0; out_m["g"] = 0; out_m["i10"] = 0; out_m["sum"] = 0
     return
@@ -72,13 +72,13 @@ function _nmod_calc_h_g_i10(cits_arr, cnt, out_m,    i, v, cv, k_hi, sum_hi, ran
     tot += v
     if (v >= 10) { i10++ }
     if (v >= cnt) { k_hi++; sum_hi += v }
-    else { hist[v]++; if (v > max_b) { max_b = v } }
+    else { _NM_HIST[v]++; if (v > max_b) { max_b = v } }
   }
   rank = k_hi; h = k_hi; g = k_hi; cum = sum_hi
   for (v = max_b; v >= 0; v--) {
-    cv = hist[v] + 0
+    cv = _NM_HIST[v] + 0
     if (cv <= 0) { continue }
-    hist[v] = 0
+    _NM_HIST[v] = 0
     if (v > rank) {
       mh = (cv < (v - rank)) ? cv : (v - rank)
       if (rank + mh > h) { h = rank + mh }
@@ -283,7 +283,13 @@ END {
     y_t = y0 + step
     step_decay[step] = (y_t > 32.0) ? exp(-(y_t - 32.0) / 18.0) : 1.0
   }
+  u_tid = ui_tid + 0
+  u_step = ((runs - (runs % 8)) / 8); if (u_step < 50) { u_step = 50 }
   for (r = 1; r <= runs; r++) {
+    if (u_tid > 0 && (r % u_step) == 0 && r < runs) {
+      u_pct = 45 + (((r * 38) - ((r * 38) % runs)) / runs)
+      printf "S|%d|%d|MC: %d/%d\n", u_tid, u_pct, r, runs; fflush()
+    }
     r_draw = _nm_max(0.20, rate_mu + rate_sd * _nm_rng_norm())
     mu_sim = mu_fut + 0.19 * _nm_rng_norm()
     q_sim = exp(mu_sim)
@@ -321,6 +327,7 @@ END {
   shift = con_hm - mc_hm
   con_sd = _nm_max(0.60, sqrt(mc_hsd * mc_hsd + 0.0375 * (ac_mid - mc_hm) * (ac_mid - mc_hm)))
   m_fut = con_hm / _nm_max(1.0, y0 + hor)
+  if (u_tid > 0) { printf "P|" }
   printf "%.2f\t%.2f\t%.1f\t%.1f\t%.1f\t%.1f\t%.1f\t%.1f\t%.1f\t%.2f\t%.1f\t%.2f\t%.1f\t%.1f\t%.1f\t%.1f\t%.1f\t%.2f\t%.1f\t%.2f\t%.2f\t%.2f\t%.2f\t%.2f\t%.2f\t%.1f\t%.1f\t%.1f\t%.1f\t%.1f\t%.4f\n",
     mc_hm, mc_hsd,
     _nm_quantile(arr_h, runs, 0.025), _nm_quantile(arr_h, runs, 0.10),
@@ -473,13 +480,13 @@ naoko_model_compute_baseline() {
 
 naoko_model_project_horizon() {
   local works_tsv="${1:--}" field_row="${2:-}" base_row="${3:-}" current_yr="${4:-2026}"
-  local horizon_t="${5:-10}" mc_runs="${6:-3000}" seed_hex="${7:-9e3779b97f4a7c15f39cc0605cedc834}"
+  local horizon_t="${5:-10}" mc_runs="${6:-3000}" seed_hex="${7:-9e3779b97f4a7c15f39cc0605cedc834}" ui_tid="${8:-0}"
   naoko_model_require_math || return 1
   [[ -n "${field_row}" && -n "${base_row}" && ( "${works_tsv}" == "-" || -f "${works_tsv}" ) ]] || {
     printf 'ERR\tEINVAL\tmissing_proj_inputs\n' >&2; return 1
   }
   if [[ "${works_tsv}" != "-" ]]; then
-    naoko_model_project_horizon "-" "${field_row}" "${base_row}" "${current_yr}" "${horizon_t}" "${mc_runs}" "${seed_hex}" < "${works_tsv}"
+    naoko_model_project_horizon "-" "${field_row}" "${base_row}" "${current_yr}" "${horizon_t}" "${mc_runs}" "${seed_hex}" "${ui_tid}" < "${works_tsv}"
     return $?
   fi
   naoko_math_is_uint "${horizon_t}" && [[ "${horizon_t}" -ge 1 && "${horizon_t}" -le "${NAOKO_MODEL_MAX_HORIZON}" ]] || {
@@ -488,7 +495,7 @@ naoko_model_project_horizon() {
   naoko_math_is_uint "${mc_runs}" && [[ "${mc_runs}" -ge 100 && "${mc_runs}" -le "${NAOKO_MODEL_MAX_MC_RUNS}" ]] || {
     printf 'ERR\tERANGE\tmc_runs_out_of_bounds\n' >&2; return 1
   }
-  local seeds="" s1="" s2="" n_pr="" h_now="" y_age="" n_j="" q_fld="" kappa="" acuna_row=""
+  local _ml="" seeds="" s1="" s2="" n_pr="" h_now="" y_age="" n_j="" q_fld="" kappa="" acuna_row=""
   seeds="$(naoko_math_seed_pair_from_hex "${seed_hex}" "${horizon_t}")" || return 1
   naoko_core_tsv_split "${seeds}"; s1="${_NK_COLS[1]:-}"; s2="${_NK_COLS[2]:-}"
   naoko_core_tsv_split "${base_row}"
@@ -498,8 +505,16 @@ naoko_model_project_horizon() {
   acuna_row="$(naoko_math_acuna_interpolate "${n_pr}" "${h_now}" "${y_age}" "${n_j}" "${q_fld}" "${horizon_t}" "${kappa}")" || return 1
   _NM_FROW="${field_row}" _NM_BROW="${base_row}" _NM_AROW="${acuna_row}" \
     LC_ALL=C awk -F '\t' -v cyr="${current_yr}" -v hor="${horizon_t}" -v runs="${mc_runs}" \
-    -v s1="${s1}" -v s2="${s2}" -v max_w="${NAOKO_MODEL_MAX_WORKS}" \
-    "$(naoko_math_awk_kernel)${_NAOKO_MODELS_AWK_TEXT}${_NAOKO_MODELS_AWK_CITRANK}${_NAOKO_MODELS_AWK_PROJECT_MC}"
+    -v s1="${s1}" -v s2="${s2}" -v max_w="${NAOKO_MODEL_MAX_WORKS}" -v ui_tid="${ui_tid}" \
+    "$(naoko_math_awk_kernel)${_NAOKO_MODELS_AWK_TEXT}${_NAOKO_MODELS_AWK_CITRANK}${_NAOKO_MODELS_AWK_PROJECT_MC}" \
+    | if [[ "${ui_tid}" -gt 0 ]]; then
+        while IFS= read -r _ml || [[ -n "${_ml}" ]]; do
+          case "${_ml}" in
+            S\|*) printf '%s\n' "${_ml}" >&4 2>/dev/null || true ;;
+            P\|*) printf '%s\n' "${_ml#P|}" ;;
+          esac
+        done
+      else cat; fi
 }
 
 naoko_model_gaussian_placements() {
@@ -602,12 +617,13 @@ naoko_model_evaluate_candidate() {
   local seed="${_NK_COLS[17]:-}"
   [[ -n "${phd_yr}" ]] || phd_yr="-1"; [[ -n "${gr}" ]] || gr="0"
   [[ -n "${cyr}" ]] || cyr="2026"; [[ -n "${seed}" ]] || seed="9e3779b97f4a7c15f39cc0605cedc834"
-  local ptid="${7:-0}" frow="" brow="" prow="" grow="" iqrow="" h_now="" y_now="" rec_vel="" con_hm="" peer_z=""
+  local ptid="${7:-0}" mc_utid=0 frow="" brow="" prow="" grow="" iqrow="" h_now="" y_now="" rec_vel="" con_hm="" peer_z=""
+  if [[ "${ptid}" -gt 0 && "${_NP_PIPE_ACTIVE:-0}" -eq 1 && "${_NAOKO_UI_TTY:-0}" -eq 1 ]]; then mc_utid="${ptid}"; fi
   if [[ "${ptid}" -gt 0 && -n "${_NAOKO_PARALLEL_SH_LOADED:-}" ]]; then naoko_parallel_status "${ptid}" 15 "field & baseline"; fi
   frow="$({ [[ -z "${works_buf}" ]] || printf '%s\n' "${works_buf}"; } | naoko_model_resolve_field "${fields_tsv}" "${fhint}" "-")" || return 1
   brow="$({ [[ -z "${works_buf}" ]] || printf '%s\n' "${works_buf}"; } | naoko_model_compute_baseline "-" "${frow}" "${cyr}" "${phd_yr}" "${ht_spec}")" || return 1
   if [[ "${ptid}" -gt 0 && -n "${_NAOKO_PARALLEL_SH_LOADED:-}" ]]; then naoko_parallel_status "${ptid}" 45 "MC: ${mc_runs} runs"; fi
-  prow="$({ [[ -z "${works_buf}" ]] || printf '%s\n' "${works_buf}"; } | naoko_model_project_horizon "-" "${frow}" "${brow}" "${cyr}" "${horizon_t}" "${mc_runs}" "${seed}")" || return 1
+  prow="$({ [[ -z "${works_buf}" ]] || printf '%s\n' "${works_buf}"; } | naoko_model_project_horizon "-" "${frow}" "${brow}" "${cyr}" "${horizon_t}" "${mc_runs}" "${seed}" "${mc_utid}")" || return 1
   if [[ "${ptid}" -gt 0 && -n "${_NAOKO_PARALLEL_SH_LOADED:-}" ]]; then naoko_parallel_status "${ptid}" 85 "Gaussians & IQ"; fi
   naoko_core_tsv_split "${brow}"
   h_now="${_NK_COLS[4]:-}"; y_now="${_NK_COLS[7]:-}"; rec_vel="${_NK_COLS[14]:-}"
