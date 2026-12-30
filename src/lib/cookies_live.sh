@@ -873,3 +873,196 @@ naoko_cook_wire() {
   [[ "${quiet}" == "1" ]] || naoko_core_log_info "Imported live browser cookies (read-only): ${browser}"
   [[ -z "${_NCK_CAP_OUT}" ]] || printf '%s' "${_NCK_CAP_OUT}"
 }
+
+# Pure-awk XML & Apple bplist00 Info.plist version string reader (zero plutil/defaults).
+readonly _NAOKO_COOK_AWK_PLIST='
+function _pl_b(i,   ci, bi) {
+  if (i < 0 || i >= TOT_B) { return 0 }
+  ci = (i - (i % 4096)) / 4096; bi = (i % 4096) * 2 + 1
+  return HXV[substr(CH[ci], bi, 1)] * 16 + HXV[substr(CH[ci], bi + 1, 1)]
+}
+function _pl_be(o, n,   v, i) {
+  v = 0; for (i = 0; i < n; i++) { v = v * 256 + _pl_b(o + i) }; return v
+}
+function _pl_int_obj(off,   m, nb) {
+  m = _pl_b(off)
+  if ((m - (m % 16)) / 16 != 1) { _PL_SK = 1; return 0 }
+  nb = 1; m = m % 16; while (m > 0) { nb *= 2; m-- }
+  _PL_SK = 1 + nb; return _pl_be(off + 1, nb)
+}
+function _pl_str_obj(off,   m, tp, ln, p, s, i, c) {
+  m = _pl_b(off); tp = (m - (m % 16)) / 16; ln = m % 16; p = off + 1
+  if (tp != 5 && tp != 6) { return "" }
+  if (ln == 15) { ln = _pl_int_obj(p); p += _PL_SK }
+  if (ln < 1 || ln > 256) { return "" }
+  s = ""
+  if (tp == 5) {
+    if (p + ln > TOT_B) { return "" }
+    for (i = 0; i < ln; i++) { c = _pl_b(p + i); if (c >= 32 && c < 127) s = s CHR[c] }
+  } else {
+    if (p + 2 * ln > TOT_B) { return "" }
+    for (i = 0; i < ln; i++) {
+      if (_pl_b(p + 2 * i) == 0) { c = _pl_b(p + 2 * i + 1); if (c >= 32 && c < 127) s = s CHR[c] }
+    }
+  }
+  return s
+}
+BEGIN {
+  for (i = 0; i < 16; i++) HXV[substr("0123456789abcdef", i + 1, 1)] = i
+  for (i = 1; i <= 127; i++) CHR[i] = sprintf("%c", i)
+  HBUF = ""; NCH = 0; TOT_HEX = 0; err_code = 0; tkey = ENVIRON["_NCK_PKEY"]
+}
+{
+  h = tolower($0); gsub(/[[:space:]]/, "", h); HBUF = HBUF h
+  while (length(HBUF) >= 8192) {
+    TOT_HEX += 8192; if (TOT_HEX > 524288) { err_code = 1; exit 1 }
+    CH[NCH++] = substr(HBUF, 1, 8192); HBUF = substr(HBUF, 8193)
+  }
+}
+END {
+  if (err_code != 0) { exit err_code }
+  if (length(HBUF) > 0) { TOT_HEX += length(HBUF); CH[NCH++] = HBUF; HBUF = "" }
+  TOT_B = (TOT_HEX - (TOT_HEX % 2)) / 2
+  if (TOT_B < 16) { exit 1 }
+  if (TOT_B >= 40 && substr(CH[0], 1, 16) == "62706c6973743030") {
+    ois = _pl_b(TOT_B - 26); ors = _pl_b(TOT_B - 25)
+    nobj = _pl_be(TOT_B - 24, 8); top = _pl_be(TOT_B - 16, 8); oto = _pl_be(TOT_B - 8, 8)
+    if (ois < 1 || ois > 4 || ors < 1 || ors > 4 || nobj < 1 || nobj > 4096 || oto + nobj * ois > TOT_B - 32) { exit 1 }
+    ro = _pl_be(oto + top * ois, ois); rm = _pl_b(ro)
+    if ((rm - (rm % 16)) / 16 != 13) { exit 1 }
+    dn = rm % 16; dp = ro + 1
+    if (dn == 15) { dn = _pl_int_obj(dp); dp += _PL_SK }
+    for (k = 0; k < dn && k < 512; k++) {
+      kr = _pl_be(dp + k * ors, ors); vr = _pl_be(dp + (dn + k) * ors, ors)
+      if (kr < nobj && vr < nobj && _pl_str_obj(_pl_be(oto + kr * ois, ois)) == tkey) {
+        val = _pl_str_obj(_pl_be(oto + vr * ois, ois))
+        if (val ~ /^[0-9]+(\.[0-9]+)*$/) { print val; exit 0 }
+      }
+    }
+    exit 1
+  }
+  txt = ""
+  for (i = 0; i < TOT_B && i < 131072; i++) {
+    b = _pl_b(i); if (b >= 32 && b < 127) txt = txt CHR[b]; else if (b == 9 || b == 10 || b == 13) txt = txt " "
+    if (length(txt) >= 2048) { big = big txt; txt = "" }
+  }
+  big = big txt
+  pat = "<key>" tkey "</key>[[:space:]]*<string>[^<]+</string>"
+  if (match(big, pat)) {
+    seg = substr(big, RSTART, RLENGTH)
+    sub(/^.*<string>/, "", seg); sub(/<\/string>.*$/, "", seg)
+    gsub(/^[[:space:]]+|[[:space:]]+$/, "", seg)
+    if (seg ~ /^[0-9]+(\.[0-9]+)*$/) { print seg; exit 0 }
+  }
+  exit 1
+}
+'
+
+readonly _NAOKO_COOK_AWK_FMT_UA='
+BEGIN {
+  id = ENVIRON["_NCU_ID"]; os = ENVIRON["_NCU_OS"]; rel = ENVIRON["_NCU_REL"]
+  arch = ENVIRON["_NCU_ARCH"]; mver = ENVIRON["_NCU_MVER"]; ver = ENVIRON["_NCU_VER"]
+  dmaj = 17; if (match(rel, /^[0-9]+/)) { dmaj = substr(rel, RSTART, RLENGTH) + 0 }
+  if (os == "Darwin" && mver !~ /^[0-9]+\.[0-9]+/) {
+    if (dmaj <= 19) { mver = "10." ((dmaj > 4) ? (dmaj - 4) : 9) ".6" }
+    else { mver = "10.15.7" }
+  }
+  split(mver, M, "."); mmaj = M[1] + 0; mmin = M[2] + 0
+  if (os == "Darwin") {
+    if (mmaj == 10 && mmin < 15) {
+      mv_u = mver; gsub(/\./, "_", mv_u)
+      saf_p = "Macintosh; Intel Mac OS X " mv_u; ff_p = "Macintosh; Intel Mac OS X 10." mmin
+    } else {
+      saf_p = "Macintosh; Intel Mac OS X 10_15_7"; ff_p = "Macintosh; Intel Mac OS X 10.15"
+    }
+    chr_p = "Macintosh; Intel Mac OS X 10_15_7"
+  } else if (os == "Linux") {
+    if (arch == "") { arch = "x86_64" }
+    chr_p = "X11; Linux x86_64"; ff_p = "X11; Linux " arch; saf_p = "Macintosh; Intel Mac OS X 10_15_7"
+  } else {
+    if (arch == "") { arch = "amd64" }
+    chr_p = "X11; " os " " arch; ff_p = chr_p; saf_p = "Macintosh; Intel Mac OS X 10_15_7"
+  }
+  split(ver, V, "."); vmaj = (ver != "") ? (V[1] + 0) : 0
+  if (id == "safari") {
+    if (ver == "") { ver = (os == "Darwin" && dmaj <= 17) ? "13.1.2" : "17.6" }
+    printf "Mozilla/5.0 (%s) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/%s Safari/605.1.15\n", saf_p, ver
+  } else if (id == "lynx") {
+    if (ver == "") { ver = "2.9.2" }
+    printf "Lynx/%s libwww-FM/2.14 SSL-MM/1.4.1\n", ver
+  } else if (id == "firefox" || id == "librewolf" || id == "waterfox") {
+    if (vmaj <= 0) { fver = (os == "Darwin" && dmaj <= 18) ? "115.0" : "133.0" }
+    else { fver = vmaj "." ((V[2] != "") ? (V[2] + 0) : 0) }
+    printf "Mozilla/5.0 (%s; rv:%s) Gecko/20100101 Firefox/%s\n", ff_p, fver, fver
+  } else if (id == "opera") {
+    if (vmaj <= 0) { vmaj = 116 }
+    cmaj = vmaj + 15
+    printf "Mozilla/5.0 (%s) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/%d.0.0.0 Safari/537.36 OPR/%d.0.0.0\n", chr_p, cmaj, vmaj
+  } else if (id == "edge") {
+    if (vmaj <= 0) { cver = "131.0.0.0" } else { cver = (vmaj >= 110) ? (vmaj ".0.0.0") : ver }
+    printf "Mozilla/5.0 (%s) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/%s Safari/537.36 Edg/%s\n", chr_p, cver, cver
+  } else {
+    if (vmaj <= 0) { cver = (os == "Darwin" && dmaj <= 17) ? "116.0.0.0" : "131.0.0.0" }
+    else { cver = (vmaj >= 110) ? (vmaj ".0.0.0") : ver }
+    if (os == "Darwin" && vmaj > 0 && vmaj < 110 && mmaj == 10 && mmin < 15) { chr_p = saf_p }
+    printf "Mozilla/5.0 (%s) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/%s Safari/537.36\n", chr_p, cver
+  }
+}
+'
+
+naoko_cook_read_plist_ver() {
+  local ppath="${1:-}" key="${2:-CFBundleShortVersionString}"
+  [[ -n "${ppath}" && -f "${ppath}" && -r "${ppath}" && ! -L "${ppath}" ]] || return 1
+  LC_ALL=C od -An -v -tx1 < "${ppath}" 2>/dev/null \
+    | _NCK_PKEY="${key}" LC_ALL=C awk "${_NAOKO_COOK_AWK_PLIST}"
+}
+
+naoko_cook_probe_ver() {
+  local browser="$1" os_s="$2" app_nm="" bins="" vflag="--version" aroot="" p="" b="" raw="" ver=""
+  case "${browser}" in
+    safari)    app_nm="Safari.app"; bins="" ;;
+    chrome)    app_nm="Google Chrome.app"; bins="google-chrome google-chrome-stable" ;;
+    chromium)  app_nm="Chromium.app"; bins="chromium chromium-browser" ;;
+    brave)     app_nm="Brave Browser.app"; bins="brave-browser brave" ;;
+    edge)      app_nm="Microsoft Edge.app"; bins="microsoft-edge microsoft-edge-stable" ;;
+    vivaldi)   app_nm="Vivaldi.app"; bins="vivaldi vivaldi-stable" ;;
+    opera)     app_nm="Opera.app"; bins="opera" ;;
+    firefox)   app_nm="Firefox.app"; bins="firefox firefox-esr" ;;
+    librewolf) app_nm="LibreWolf.app"; bins="librewolf" ;;
+    waterfox)  app_nm="Waterfox.app"; bins="waterfox" ;;
+    lynx)      app_nm=""; bins="lynx"; vflag="-version" ;;
+  esac
+  if [[ -n "${app_nm}" && ( "${os_s}" == "Darwin" || -n "${NAOKO_COOK_APP_ROOT_OVERRIDE:-}" ) ]]; then
+    aroot="${NAOKO_COOK_APP_ROOT_OVERRIDE:-/Applications}"
+    for p in "${aroot%/}/${app_nm}/Contents/Info.plist" "${HOME:-}/Applications/${app_nm}/Contents/Info.plist"; do
+      case "${p}" in /*) ;; *) continue ;; esac
+      if ver="$(naoko_cook_read_plist_ver "${p}" "CFBundleShortVersionString" 2>/dev/null)" && [[ -n "${ver}" ]]; then
+        printf '%s\n' "${ver}"; return 0
+      fi
+    done
+  fi
+  for b in ${bins}; do
+    if command -v "${b}" >/dev/null 2>&1; then
+      raw="$(DISPLAY="" WAYLAND_DISPLAY="" LC_ALL=C "${b}" "${vflag}" </dev/null 2>/dev/null || true)"
+      ver="$(printf '%s\n' "${raw}" | LC_ALL=C awk '!f && match($0, /[0-9]+(\.[0-9]+)+/) { print substr($0, RSTART, RLENGTH); f=1 }')"
+      if [[ -n "${ver}" ]]; then printf '%s\n' "${ver}"; return 0; fi
+    fi
+  done
+  return 1
+}
+
+naoko_cook_detect_ua() {
+  local browser="${1:-}" os_s="" os_r="" os_m="" mver="" ver="" sysv=""
+  naoko_cook_valid_id "${browser}" || return 1
+  os_s="${NAOKO_COOK_OS_OVERRIDE:-$(LC_ALL=C uname -s 2>/dev/null || printf 'Linux')}"
+  os_r="${NAOKO_COOK_REL_OVERRIDE:-$(LC_ALL=C uname -r 2>/dev/null || printf '17.7.0')}"
+  os_m="${NAOKO_COOK_ARCH_OVERRIDE:-$(LC_ALL=C uname -m 2>/dev/null || printf 'x86_64')}"
+  if [[ "${os_s}" == "Darwin" ]]; then
+    sysv="${NAOKO_COOK_SYSV_OVERRIDE:-/System/Library/CoreServices/SystemVersion.plist}"
+    mver="$(naoko_cook_read_plist_ver "${sysv}" "ProductVersion" 2>/dev/null || true)"
+  fi
+  ver="$(naoko_cook_probe_ver "${browser}" "${os_s}" 2>/dev/null || true)"
+  _NCU_ID="${browser}" _NCU_OS="${os_s}" _NCU_REL="${os_r}" \
+    _NCU_ARCH="${os_m}" _NCU_MVER="${mver}" _NCU_VER="${ver}" \
+    LC_ALL=C awk "${_NAOKO_COOK_AWK_FMT_UA}" </dev/null
+}

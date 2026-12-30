@@ -1843,6 +1843,62 @@ EOF_PB
   rc3=0; bash "${NAOKO_BIN}" "Alex Mercer" --save-snapshot "" -q >/dev/null 2>&1 || rc3=$?
   akagi_assert_eq "empty-string --from-file/--from-snapshot/--save-snapshot fail closed exit 2 (T4/C4)" \
     "${rc1}:${rc2}:${rc3}:${e_f}" "2:2:2:[ERROR] Empty argument for --from-file"
+  akagi_suite_phase45_browser_ua "${wdir}"
+}
+
+
+akagi_suite_phase45_browser_ua() {
+  local wdir="$1" aroot="${1}/mock_apps" mbin="${1}/mock_uabin" oct=""
+  local ua_saf="" ua_chr="" ua_ff="" c_auto="" c_vlt="" c_arg="" c_api=""
+  mkdir -p "${aroot}/Safari.app/Contents" "${aroot}/Google Chrome.app/Contents" "${mbin}" "${wdir}/ua_vault"
+  oct="$(LC_ALL=C awk '
+    function o(b) { printf "\\0%03o", b; P++ }
+    function os(s, i) { for (i=1;i<=length(s);i++) o(ord[substr(s,i,1)]) }
+    function o8(v, i, a) { for (i=7;i>=0;i--) { a[i]=v%256; v=(v-a[i])/256 }; for (i=0;i<8;i++) o(a[i]) }
+    BEGIN {
+      for (i=1;i<=127;i++) ord[sprintf("%c",i)]=i; P=0; os("bplist00")
+      off0=P; o(209); o(1); o(2)
+      off1=P; k="CFBundleShortVersionString"; o(95); o(16); o(length(k)); os(k)
+      off2=P; v="13.1.2"; o(80+length(v)); os(v)
+      oto=P; o(off0); o(off1); o(off2)
+      for (i=1;i<=6;i++) o(0); o(1); o(1); o8(3); o8(0); o8(oto)
+    }' </dev/null)"
+  printf '%b' "${oct}" > "${aroot}/Safari.app/Contents/Info.plist"
+  printf '<?xml version="1.0"?><plist><dict><key>CFBundleShortVersionString</key><string>131.0.6778.85</string></dict></plist>\n' > "${aroot}/Google Chrome.app/Contents/Info.plist"
+  printf '<?xml version="1.0"?><plist><dict><key>ProductVersion</key><string>10.13.6</string></dict></plist>\n' > "${wdir}/sysv_1013.plist"
+  printf '#!/usr/bin/env bash\nprintf "Mozilla Firefox 133.0.3\\n"\n' > "${mbin}/firefox"
+  printf '#!/usr/bin/env bash\nprintf "Lynx Version 2.9.2 (31 May 2024)\\n"\n' > "${mbin}/lynx"
+  chmod +x "${mbin}/firefox" "${mbin}/lynx"
+
+  ua_saf="$(NAOKO_COOK_OS_OVERRIDE=Darwin NAOKO_COOK_REL_OVERRIDE=17.7.0 NAOKO_COOK_SYSV_OVERRIDE="${wdir}/sysv_1013.plist" NAOKO_COOK_APP_ROOT_OVERRIDE="${aroot}" naoko_cook_detect_ua safari)"
+  ua_chr="$(NAOKO_COOK_OS_OVERRIDE=Darwin NAOKO_COOK_REL_OVERRIDE=17.7.0 NAOKO_COOK_SYSV_OVERRIDE="${wdir}/sysv_1013.plist" NAOKO_COOK_APP_ROOT_OVERRIDE="${aroot}" naoko_cook_detect_ua chrome)"
+  ua_ff="$(PATH="${mbin}:${PATH}" NAOKO_COOK_OS_OVERRIDE=Linux NAOKO_COOK_ARCH_OVERRIDE=x86_64 naoko_cook_detect_ua firefox)"
+  akagi_assert_eq "Safari bplist00 Info.plist + Darwin 10.13.6 UA synthesis" "${ua_saf}" \
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_13_6) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/13.1.2 Safari/605.1.15"
+  akagi_assert_eq "Chrome XML Info.plist W3C UA-reduced (Chrome/131.0.0.0, 10_15_7) & Linux Firefox --version UA" \
+    "${ua_chr}|${ua_ff}" \
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36|Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0"
+
+  printf 'VaultUA/2.0\n' > "${wdir}/ua_vault/scholar.google.com.ua"
+  chmod 600 "${wdir}/ua_vault/scholar.google.com.ua"
+  c_auto="$(_NK_LIVE_BROWSER_UA="${ua_ff}" naoko_session_build_curl_config "naoko/1.0" "true" "false" "scholar.google.com" "" "" "" 0 "")"
+  c_vlt="$(_NK_LIVE_BROWSER_UA="${ua_ff}" naoko_session_build_curl_config "naoko/1.0" "true" "false" "scholar.google.com" "" "" "${wdir}/ua_vault" 0 "")"
+  c_arg="$(_NK_LIVE_BROWSER_UA="${ua_ff}" naoko_session_build_curl_config "naoko/1.0" "true" "false" "scholar.google.com" "ExplicitUA/3.0" "" "${wdir}/ua_vault" 0 "")"
+  c_api="$(_NK_LIVE_BROWSER_UA="${ua_ff}" naoko_session_build_curl_config "naoko/1.0" "false" "false" "api.openalex.org" "" "" "" 0 "")"
+  akagi_assert_eq "UA precedence (--user-agent > 0600 vault > --from-browser > naoko/1.0; API isolated)" \
+    "${c_auto}|${c_vlt}|${c_arg}|${c_api}" \
+    "user-agent = \"${ua_ff}\"|user-agent = \"VaultUA/2.0\"|user-agent = \"ExplicitUA/3.0\"|user-agent = \"naoko/1.0\""
+
+  : > "${wdir}/stdin.log"
+  PATH="${mbin}:${PATH}" MOCK_LOG_DIR="${wdir}" NAOKO_CURL_BIN="${wdir}/mock_curl.sh" NAOKO_HTTP_MOCK_DNS_IP="104.18.12.34" \
+    NAOKO_HTTP_FAST_TEST=1 HOME="${wdir}/fakehome" NO_COLOR=1 \
+    bash "${NAOKO_BIN}" "Walter Valvano" --from-browser lynx --enable-browser-engines --no-llm -q >/dev/null 2>&1 || true
+  if LC_ALL=C grep -Fq 'user-agent = "Lynx/2.9.2 libwww-FM/2.14 SSL-MM/1.4.1"' "${wdir}/stdin.log" \
+     && LC_ALL=C grep -Fq 'user-agent = "naoko/1.0' "${wdir}/stdin.log"; then
+    akagi_ok "E2E --from-browser auto-attaches Lynx UA on Scholar while keeping naoko/1.0 on OpenAlex"
+  else
+    akagi_fail "E2E --from-browser auto-attaches Lynx UA on Scholar while keeping naoko/1.0 on OpenAlex"
+  fi
 }
 
 akagi_assert_safe_wdir() {

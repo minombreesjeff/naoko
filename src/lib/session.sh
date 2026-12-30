@@ -319,17 +319,19 @@ naoko_session_build_curl_config() {
   local vault_dir="${7:-}"
   local now_epoch="${8:-0}"
   local live_cookie_jar="${9:-}"
+  local auto_browser_ua="${10:-${_NK_LIVE_BROWSER_UA:-}}"
 
   local eff_ua="" vault_ua_file="" raw_vua="" c_hdr="" vault_ck_file="" host_lc=""
   eff_ua="$(naoko_session_sanitize_ua "${default_ua}")" || return 1
   if [[ "${allow_ua}" == "true" ]]; then
     if [[ -n "${argv_ua}" ]]; then
       eff_ua="$(naoko_session_sanitize_ua "${argv_ua}")" || return 1
-    elif [[ -n "${vault_dir}" && -d "${vault_dir}" ]]; then
-      if vault_ua_file="$(naoko_session_resolve_vault_item "${vault_dir}" "${target_host}" "ua" 4096 2>/dev/null)"; then
-        raw_vua="$(naoko_session_read_clean "${vault_ua_file}" 1)"
-        eff_ua="$(naoko_session_sanitize_ua "${raw_vua}")" || return 1
-      fi
+    elif [[ -n "${vault_dir}" && -d "${vault_dir}" ]] \
+      && vault_ua_file="$(naoko_session_resolve_vault_item "${vault_dir}" "${target_host}" "ua" 4096 2>/dev/null)"; then
+      raw_vua="$(naoko_session_read_clean "${vault_ua_file}" 1)"
+      eff_ua="$(naoko_session_sanitize_ua "${raw_vua}")" || return 1
+    elif [[ -n "${auto_browser_ua}" ]]; then
+      eff_ua="$(naoko_session_sanitize_ua "${auto_browser_ua}")" || return 1
     fi
   fi
 
@@ -373,8 +375,8 @@ naoko_session_print_export_guide() {
     "  Method C (Opt-in live browser import, read-only, via --from-browser):" \
     "    naoko --from-browser firefox" \
     "    (ids: safari chrome chromium brave edge vivaldi opera firefox librewolf waterfox lynx)" \
-    "    Cookie rows are read into an unexported in-RAM jar, host-pinned per" \
-    "    request, and discarded at exit. Nothing is ever written to disk or the browser" \
+    "    Cookie rows and the matching browser User-Agent are loaded in RAM, host-pinned" \
+    "    per request, and discarded at exit. Nothing is ever written to disk or the browser" \
     "    profile; Chrome-family values are decrypted locally via the browser's own" \
     "    OS key entry (the secret is never printed, logged, or written anywhere)."
 }

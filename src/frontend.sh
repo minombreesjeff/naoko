@@ -7,7 +7,7 @@
 readonly _NAOKO_FRONTEND_SH_LOADED=1
 
 _NAOKO_RUNTIME_CLEANED=0
-_NK_LIVE_COOKIE_JAR=""
+_NK_LIVE_COOKIE_JAR=""; _NK_LIVE_BROWSER_UA=""
 _NAOKO_ALLOWED_FIELDS_CSV=""
 _NK_CAND_COUNT=0
 _NK_CAND_META=()
@@ -25,7 +25,7 @@ _NK_CLI_JOBS=""
 naoko_cleanup_trap() {
   [[ "${_NAOKO_RUNTIME_CLEANED}" -eq 0 ]] || return 0
   _NAOKO_RUNTIME_CLEANED=1
-  _NK_LIVE_COOKIE_JAR=""
+  _NK_LIVE_COOKIE_JAR=""; _NK_LIVE_BROWSER_UA=""
   if [[ -n "${_NAOKO_UI_SH_LOADED:-}" ]]; then naoko_ui_cleanup; fi
 }
 
@@ -1173,10 +1173,10 @@ naoko_main() {
   done
   [[ -n "${name_q}" || -z "${pos_name}" ]] || name_q="$(naoko_parse_validated_opt "--name" 2 "${pos_name}")" || return "${NAOKO_EXIT_USAGE}"
   naoko_validate_cli_mode "${fmt}" "${from_snap}" "${from_file}" "${name_q}" "${orcid_q}" "${oa_q}" || return "$?"
-  _NAOKO_RUNTIME_CLEANED=0; _NK_LIVE_COOKIE_JAR=""
+  _NAOKO_RUNTIME_CLEANED=0; _NK_LIVE_COOKIE_JAR=""; _NK_LIVE_BROWSER_UA=""
   trap 'naoko_cleanup_trap' EXIT; trap 'naoko_cleanup_trap; exit 129' HUP; trap 'naoko_cleanup_trap; exit 130' INT; trap 'naoko_cleanup_trap; exit 143' TERM
   if [[ -n "${from_browser}" ]]; then
-    _NK_LIVE_COOKIE_JAR="$(naoko_cook_wire "${from_browser}" "-" "${quiet}" "${u_ck}")" || { ck_rc=$?; return "${ck_rc}"; }
+    _NK_LIVE_COOKIE_JAR="$(naoko_cook_wire "${from_browser}" "-" "${quiet}" "${u_ck}")" || { ck_rc=$?; return "${ck_rc}"; }; _NK_LIVE_BROWSER_UA="$(naoko_cook_detect_ua "${from_browser}" || true)"
   fi
   naoko_run_pipeline "${from_snap}" "${from_file}" "${save_snap}" "${no_llm}" \
     "${forced_eng}" "${name_q}" "${orcid_q}" "${oa_q}" "${aff_q}" "${cc_q}" "${fld_q}" \

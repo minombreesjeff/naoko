@@ -716,7 +716,7 @@ naoko_http_execute_engine() {
   fi
   local sort_by="${13:-cited_by_count:desc}" live_jar="${14:-}" offset=$(( (page - 1) * ppage )) full_url="" sess_cfg=""
   full_url="$(naoko_http_expand_url "${utmpl}" "${query_str}" "${target_id}" "${author_id}" "${orcid_id}" "${model_val}" "${ppage}" "${page}" "${offset}" "${sort_by}")" || return 1
-  sess_cfg="$(naoko_session_build_curl_config "${def_ua}" "${al_ua}" "${al_ck}" "${host}" "${argv_ua}" "${argv_cookie}" "${vault_dir}" 0 "${live_jar}")" || return 1
+  sess_cfg="$(naoko_session_build_curl_config "${def_ua}" "${al_ua}" "${al_ck}" "${host}" "${argv_ua}" "${argv_cookie}" "${vault_dir}" 0 "${live_jar}" "${_NK_LIVE_BROWSER_UA:-}")" || return 1
 
   naoko_http_send "${method}" "${full_url}" "${host}" "${allowed_nl}" "${acc}" "${ctype}" \
     "${auth_line}" "${sess_cfg}" "${cto}" "${mto}" "${maxb}" "${mret}" "${post_body_arg}" "${out_file}"
