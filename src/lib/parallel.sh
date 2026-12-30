@@ -44,13 +44,13 @@ BEGIN { seq = 0; buf = "" }
   buf = (NR == 1) ? s : (buf "\\n" s)
   while (length(buf) >= 380) {
     cp = _np_cut_safe(buf, 380)
-    seq++; printf "%s%d|%s\n", pfx, seq, substr(buf, 1, cp)
+    seq++; printf "%s%d|%s\n", pfx, seq, substr(buf, 1, cp); fflush()
     buf = substr(buf, cp + 1)
   }
 }
 END {
   if (NR > 0 && length(buf) > 0) {
-    seq++; printf "%s%d|%s\n", pfx, seq, buf
+    seq++; printf "%s%d|%s\n", pfx, seq, buf; fflush()
   }
 }
 '

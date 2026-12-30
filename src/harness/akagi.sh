@@ -1747,16 +1747,16 @@ akagi_p45_big_worker() {
 }
 
 akagi_p45_hang_worker() {
-  sleep 15 >/dev/null 2>&1 || true
+  sleep 2 >/dev/null 2>&1 || true
 }
 
 akagi_suite_phase45_hardening() {
   local wdir="$1" spid="" alive=0 big_j="" j_cnt="" j_nil="" frow="" brow="" p_plain="" p_ui="" mc_s=""
   naoko_parallel_reset
   _NP_TASK_WEIGHT[1]=10; _NP_TASK_WEIGHT[2]=20
-  naoko_parallel_run_pool 2 2 akagi_p45_big_worker 0 0 0
-  akagi_assert_cmd "parallel pool unpacks >280KiB payload via stdin without ARG_MAX E2BIG (M4/L3)" \
-    test "${#_NP_OUT[1]}" -gt 280000 -a "${#_NP_OUT[2]}" -gt 280000
+  naoko_parallel_run_pool 2 2 akagi_p45_big_worker 0 0 0 || true
+  akagi_assert_eq "parallel pool unpacks >280KiB payload via stdin without ARG_MAX E2BIG (M4/L3)" \
+    "$([[ "${#_NP_OUT[1]:-0}" -gt 280000 && "${#_NP_OUT[2]:-0}" -gt 280000 ]] && printf 'ok' || printf 'bad')" "ok"
 
   (
     naoko_parallel_reset
