@@ -1760,7 +1760,7 @@ akagi_suite_phase45_hardening() {
 
   (
     naoko_parallel_reset
-    _NP_TASK_WEIGHT[1]=10; _NP_TASK_WEIGHT[2]=10
+    _NP_TASK_WEIGHT[1]=10; _NP_TASK_WEIGHT[2]=10; naoko_parallel_lpt_order 2
     naoko_parallel_spawn_group 2 2 2 akagi_p45_hang_worker 0 0 >/dev/null
   ) &
   spid=$!

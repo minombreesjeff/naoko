@@ -265,7 +265,7 @@ naoko_parallel_worker_loop() {
     done
   fi
   while [[ "${idx}" -le "${n_ns}" ]]; do
-    t="${_NP_ORDER[${idx}]}"
+    t="${_NP_ORDER[${idx}]:-${idx}}"
     naoko_parallel_exec_one "${fn_name}" "${t}" || return 0
     idx=$((idx + w_cnt))
   done
