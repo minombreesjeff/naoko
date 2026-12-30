@@ -401,7 +401,7 @@ naoko_math_solve_sinatra_h() {
   naoko_math_is_num "${mu_lnc10}" || { printf 'ERR\tEDOM\tinvalid_mu\n' >&2; return 1; }
   naoko_math_is_num "${sig_p}"    || { printf 'ERR\tEDOM\tinvalid_sig_p\n' >&2; return 1; }
   LC_ALL=C awk -v n="${n_papers}" -v m="${mu_lnc10}" -v s="${sig_p}" \
-    -v iters="${NAOKO_MATH_MAX_BISECT_ITERS}" "${_NAOKO_MATH_AWK_KERNEL}"'
+    -v iters="${NAOKO_MATH_MAX_NR_ITERS}" "${_NAOKO_MATH_AWK_KERNEL}"'
   BEGIN {
     if ((n + 0.0) < 0.0 || (s + 0.0) <= 0.0) { exit 2 }
     printf "%.6f\n", _nm_sinatra_h(n + 0.0, m + 0.0, s + 0.0, iters + 0)

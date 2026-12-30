@@ -15,6 +15,8 @@ _UI_ACTIVE_LINES=0
 _UI_N_LANES=0
 _UI_TICK=0
 _UI_N_SPIN=4
+_UI_ESC=""
+_UI_LINE_BUF=""
 _UI_C_ARROW=""
 _UI_C_BOLD=""
 _UI_C_GREEN=""
@@ -40,24 +42,23 @@ naoko_ui_is_utf8() {
 }
 
 naoko_ui_init() {
-  local quiet="${1:-0}" esc=""
+  local quiet="${1:-0}"
   naoko_ui_cleanup
   _NAOKO_UI_QUIET="${quiet}"
   _NAOKO_UI_TTY=0; _NAOKO_UI_COLOR=0; _NAOKO_UI_UTF8=0
-  _UI_N_LANES=0; _UI_TICK=0
+  _UI_N_LANES=0; _UI_TICK=0; _UI_ESC="$(printf '\033')"
   _UI_C_ARROW=""; _UI_C_BOLD=""; _UI_C_GREEN=""; _UI_C_RED=""; _UI_C_CYAN=""; _UI_C_RST=""
   if [[ "${quiet}" != "1" ]]; then
     if [[ "${NAOKO_UI_FORCE_TTY:-0}" == "1" ]] || [[ "${TERM:-dumb}" != "dumb" && -t 2 ]]; then
       _NAOKO_UI_TTY=1
       if [[ -z "${NO_COLOR:-}" ]]; then
         _NAOKO_UI_COLOR=1
-        esc="$(printf '\033')"
-        _UI_C_ARROW="${esc}[1;34m"
-        _UI_C_BOLD="${esc}[1m"
-        _UI_C_GREEN="${esc}[1;32m"
-        _UI_C_RED="${esc}[1;31m"
-        _UI_C_CYAN="${esc}[36m"
-        _UI_C_RST="${esc}[0m"
+        _UI_C_ARROW="${_UI_ESC}[1;34m"
+        _UI_C_BOLD="${_UI_ESC}[1m"
+        _UI_C_GREEN="${_UI_ESC}[1;32m"
+        _UI_C_RED="${_UI_ESC}[1;31m"
+        _UI_C_CYAN="${_UI_ESC}[36m"
+        _UI_C_RST="${_UI_ESC}[0m"
       fi
     fi
   fi
@@ -94,6 +95,47 @@ naoko_ui_clean_token() {
   printf '%s' "${s}"
 }
 
+naoko_ui_pad_cols() {
+  local s="${1:-}" width="${2:-20}" pad="                    "
+  case "${s}" in
+    *[!\ -~]*)
+      _UI_S="${s}" LC_ALL=C awk -v w="${width}" 'BEGIN {
+        for (i = 1; i <= 255; i++) { ord[sprintf("%c", i)] = i }
+        s = ENVIRON["_UI_S"]; n = length(s); cols = 0; out = ""; i = 1
+        while (i <= n && cols < (w + 0)) {
+          b = ord[substr(s, i, 1)] + 0
+          cl = (b >= 240) ? 4 : ((b >= 224) ? 3 : ((b >= 192) ? 2 : 1))
+          if (i + cl - 1 > n) { break }
+          out = out substr(s, i, cl); cols++; i += cl
+        }
+        while (cols < (w + 0)) { out = out " "; cols++ }
+        printf "%s", out
+      }' </dev/null ;;
+    *)
+      s="${s:0:${width}}"
+      printf '%s%s' "${s}" "${pad:0:$((width - ${#s}))}" ;;
+  esac
+}
+
+naoko_ui_clip_utf8() {
+  local s="${1:-}" width="${2:-19}"
+  case "${s}" in
+    *[!\ -~]*)
+      _UI_S="${s}" LC_ALL=C awk -v w="${width}" 'BEGIN {
+        for (i = 1; i <= 255; i++) { ord[sprintf("%c", i)] = i }
+        s = ENVIRON["_UI_S"]; n = length(s); cols = 0; out = ""; i = 1
+        while (i <= n && cols < (w + 0)) {
+          b = ord[substr(s, i, 1)] + 0
+          cl = (b >= 240) ? 4 : ((b >= 224) ? 3 : ((b >= 192) ? 2 : 1))
+          if (i + cl - 1 > n) { break }
+          out = out substr(s, i, cl); cols++; i += cl
+        }
+        printf "%s", out
+      }' </dev/null ;;
+    *) printf '%s' "${s:0:${width}}" ;;
+  esac
+}
+
 naoko_ui_phase() {
   [[ "${_NAOKO_UI_QUIET}" != "1" ]] || return 0
   local raw="${1:-}" clean=""
@@ -105,10 +147,10 @@ naoko_ui_phase() {
   printf '%s==>%s %s%s%s\n' "${_UI_C_ARROW}" "${_UI_C_RST}" "${_UI_C_BOLD}" "${clean}" "${_UI_C_RST}" >&2
 }
 
-naoko_ui_format_lane() {
-  local idx="$1" pct="${_UI_PCT[$1]:-0}" lbl="${_UI_LBL[$1]:-task}" stg="${_UI_STG[$1]:-queued}"
+naoko_ui_format_lane_var() {
+  local idx="$1" pct="${_UI_PCT[$1]:-0}" lbl="${_UI_LBL[$1]:-task                }" stg="${_UI_STG[$1]:-queued}"
   local det="${_UI_DET[$1]:-1}" done_f="${_UI_DONE[$1]:-0}" err_f="${_UI_ERR[$1]:-0}"
-  local fill=0 bar_f="" bar_e="" bar_c="${_UI_C_GREEN}" glyph="" sidx=0
+  local fill=0 bar_f="" bar_e="" bar_c="${_UI_C_GREEN}" glyph="" sidx=0 p_pad=""
   local hashes="########################" dashes="------------------------"
   [[ "${pct}" -ge 0 ]] || pct=0
   [[ "${pct}" -le 100 ]] || pct=100
@@ -121,31 +163,39 @@ naoko_ui_format_lane() {
     glyph="${_UI_C_GREEN}${_UI_OK_MARK}${_UI_C_RST}"
   fi
   if [[ "${det}" == "0" ]]; then
-    printf '  %s %-20.20s [%s]' "${glyph}" "${lbl}" "${stg:0:22}"
+    _UI_LINE_BUF="  ${glyph} ${lbl} [${stg}]"
     return 0
   fi
   if [[ "${pct}" -ge 100 && "${err_f}" -eq 0 ]]; then
-    printf '  %s %-20.20s %s%s%s 100.0%% [%s]' "${glyph}" "${lbl}" "${_UI_C_GREEN}" "${hashes}" "${_UI_C_RST}" "${stg:0:22}"
+    _UI_LINE_BUF="  ${glyph} ${lbl} ${_UI_C_GREEN}${hashes}${_UI_C_RST} 100.0% [${stg}]"
     return 0
   fi
   fill=$(( (pct * 24) / 100 ))
   if [[ "${fill}" -gt 23 ]]; then fill=23; fi
   bar_f="${hashes:0:${fill}}"; bar_e="${dashes:0:$((23 - fill))}"
-  printf '  %s %-20.20s %s%s>%s%s %3d.0%% [%s]' \
-    "${glyph}" "${lbl}" "${bar_c}" "${bar_f}" "${_UI_C_RST}" "${bar_e}" "${pct}" "${stg:0:22}"
+  p_pad="${pct}"
+  if [[ "${#p_pad}" -eq 1 ]]; then p_pad="  ${p_pad}"
+  elif [[ "${#p_pad}" -eq 2 ]]; then p_pad=" ${p_pad}"; fi
+  _UI_LINE_BUF="  ${glyph} ${lbl} ${bar_c}${bar_f}>${_UI_C_RST}${bar_e} ${p_pad}.0% [${stg}]"
+}
+
+naoko_ui_format_lane() {
+  naoko_ui_format_lane_var "$1"
+  printf '%s' "${_UI_LINE_BUF}"
 }
 
 naoko_ui_redraw_tty() {
   [[ "${_NAOKO_UI_TTY}" -eq 1 && "${_UI_N_LANES}" -gt 0 ]] || return 0
-  local i=1 line=""
+  local i=1 frame=""
   if [[ "${_UI_ACTIVE_LINES}" -gt 0 ]]; then
-    printf '\033[%dA' "${_UI_ACTIVE_LINES}" >&2
+    frame="${_UI_ESC}[${_UI_ACTIVE_LINES}A"
   fi
   while [[ "${i}" -le "${_UI_N_LANES}" ]]; do
-    line="$(naoko_ui_format_lane "${i}")"
-    printf '\r\033[K%s\n' "${line}" >&2
+    naoko_ui_format_lane_var "${i}"
+    frame="${frame}"$'\r'"${_UI_ESC}[K${_UI_LINE_BUF}"$'\n'
     i=$((i + 1))
   done
+  printf '%s' "${frame}" >&2
   _UI_ACTIVE_LINES="${_UI_N_LANES}"
 }
 
@@ -156,7 +206,7 @@ naoko_ui_tick() {
 }
 
 naoko_ui_bottle_start() {
-  local count="${1:-0}" i=1 lbl=""
+  local count="${1:-0}" i=1 lbl="" cln=""
   shift || true
   _UI_N_LANES=0; _UI_ACTIVE_LINES=0; _UI_TICK=0
   _UI_LBL=(); _UI_PCT=(); _UI_STG=(); _UI_DET=(); _UI_DONE=(); _UI_ERR=(); _UI_EMITTED=()
@@ -165,7 +215,8 @@ naoko_ui_bottle_start() {
   while [[ "${i}" -le "${count}" ]]; do
     lbl="${1:-profile_${i}}"
     if [[ $# -gt 0 ]]; then shift; fi
-    _UI_LBL[${i}]="$(naoko_ui_clean_token "${lbl}")"
+    cln="$(naoko_ui_clean_token "${lbl}")"
+    _UI_LBL[${i}]="$(naoko_ui_pad_cols "${cln}" 20)"
     _UI_PCT[${i}]=0; _UI_STG[${i}]="queued"; _UI_DET[${i}]="${_UI_DET_PRESET[${i}]:-1}"
     _UI_DONE[${i}]=0; _UI_ERR[${i}]=0; _UI_EMITTED[${i}]=0
     i=$((i + 1))
@@ -198,14 +249,15 @@ naoko_ui_mark_lane_done() {
 }
 
 naoko_ui_bottle_update() {
-  local idx="${1:-0}" pct="${2:-0}" stg="${3:-working}"
+  local idx="${1:-0}" pct="${2:-0}" stg="${3:-working}" cln=""
   [[ "${_NAOKO_UI_QUIET}" != "1" && "${_UI_N_LANES}" -gt 0 ]] || return 0
   case "${idx}" in ''|*[!0-9]*) return 0 ;; esac
   case "${pct}" in ''|*[!0-9]*) pct=0 ;; esac
   [[ "${idx}" -ge 1 && "${idx}" -le "${_UI_N_LANES}" ]] || return 0
   [[ "${pct}" -le 100 ]] || pct=100
   _UI_PCT[${idx}]="${pct}"
-  _UI_STG[${idx}]="$(naoko_ui_clean_token "${stg}")"
+  cln="$(naoko_ui_clean_token "${stg}")"
+  _UI_STG[${idx}]="$(naoko_ui_clip_utf8 "${cln}" 19)"
   if [[ "${_UI_DET[${idx}]:-1}" == "1" && "${pct}" -ge 100 ]]; then _UI_DONE[${idx}]=1; fi
   _UI_TICK=$((_UI_TICK + 1))
   if [[ "${_NAOKO_UI_TTY}" -eq 1 ]]; then
@@ -214,7 +266,7 @@ naoko_ui_bottle_update() {
 }
 
 naoko_ui_bottle_finish() {
-  local mark_done="${1:-1}" i=1 line=""
+  local mark_done="${1:-1}" i=1
   if [[ "${_NAOKO_UI_QUIET}" != "1" && "${_UI_N_LANES}" -gt 0 ]]; then
     while [[ "${i}" -le "${_UI_N_LANES}" ]]; do
       if [[ "${_UI_DONE[${i}]:-0}" -eq 0 ]]; then
@@ -226,8 +278,8 @@ naoko_ui_bottle_finish() {
         if [[ "${_UI_STG[${i}]:-}" == "queued" ]]; then _UI_STG[${i}]="done"; fi
         if [[ "${_NAOKO_UI_TTY}" -eq 0 && "${_UI_EMITTED[${i}]:-0}" -eq 0 ]]; then
           _UI_EMITTED[${i}]=1
-          line="$(naoko_ui_format_lane "${i}")"
-          printf '%s\n' "${line}" >&2
+          naoko_ui_format_lane_var "${i}"
+          printf '%s\n' "${_UI_LINE_BUF}" >&2
         fi
       elif [[ "${_UI_ERR[${i}]:-0}" -eq 1 && "${_UI_STG[${i}]:-}" == "queued" ]]; then
         _UI_STG[${i}]="failed"

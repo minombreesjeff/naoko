@@ -9,10 +9,15 @@ readonly _NAOKO_PARALLEL_SH_LOADED=1
 readonly NAOKO_PARALLEL_MAX_JOBS=32
 readonly NAOKO_PARALLEL_CPU_HTTP_CAP=12
 readonly NAOKO_PARALLEL_CPU_STAGE_CAP=16
+readonly NAOKO_PARALLEL_MAX_TICKS=7500
 
 _NP_PIPE_ACTIVE=0
+_NP_FD4_OPEN=0
 _NP_FIRST_ERR_RC=0
 _NP_N_NONSER=0
+_NP_CUR_TPID=""
+_NP_ACTIVE_CHILD=""
+_NP_CUR_W_PIDS=()
 _NP_TASK_ARG=()
 _NP_TASK_WEIGHT=()
 _NP_TASK_SERIAL=()
@@ -50,21 +55,30 @@ END {
 }
 '
 
-readonly _NAOKO_PARALLEL_AWK_UNESC='
-BEGIN {
-  s = ENVIRON["_NP_ESC"]; n = length(s); out = ""; i = 1
+readonly _NAOKO_PARALLEL_AWK_UNPKT='
+function _np_u(s,   n, i, r, c, c2) {
+  n = length(s); r = ""; i = 1
   while (i <= n) {
     c = substr(s, i, 1)
     if (c == "\\" && i < n) {
       c2 = substr(s, i + 1, 1)
-      if (c2 == "n")      { out = out "\n"; i += 2; continue }
-      else if (c2 == "r") { out = out "\r"; i += 2; continue }
-      else if (c2 == "\\"){ out = out "\\"; i += 2; continue }
+      if (c2 == "n")      { r = r "\n"; i += 2; continue }
+      else if (c2 == "r") { r = r "\r"; i += 2; continue }
+      else if (c2 == "\\"){ r = r "\\"; i += 2; continue }
     }
-    out = out c; i++
+    r = r c; i++
   }
-  printf "%sX", out
+  return r
 }
+BEGIN { pfx = tk "|" tt "|"; plen = length(pfx); ob = "" }
+substr($0, 1, plen) == pfx {
+  rest = substr($0, plen + 1); p = index(rest, "|")
+  if (p > 1) {
+    ob = ob _np_u(substr(rest, p + 1))
+    if (length(ob) >= 4096) { printf "%s", ob; ob = "" }
+  }
+}
+END { printf "%sX", ob }
 '
 
 naoko_parallel_cpu_count() {
@@ -163,7 +177,7 @@ naoko_parallel_status() {
   clean="${stg//[[:cntrl:]|]/ }"
   clean="${clean:0:80}"
   if [[ "${_NP_PIPE_ACTIVE}" -eq 1 ]]; then
-    printf 'S|%d|%d|%s\n' "${tid}" "${pct}" "${clean}" >&4
+    printf 'S|%d|%d|%s\n' "${tid}" "${pct}" "${clean}" >&4 2>/dev/null || true
   elif [[ -n "${_NAOKO_UI_SH_LOADED:-}" ]]; then
     naoko_ui_bottle_update "${tid}" "${pct}" "${clean}"
   fi
@@ -201,40 +215,66 @@ naoko_parallel_stagger_worker() {
   sleep "${sec_s}" 2>/dev/null || true
 }
 
+naoko_parallel_kill_children() {
+  local p=""
+  if [[ -n "${_NP_CUR_TPID}" ]]; then
+    kill "${_NP_CUR_TPID}" 2>/dev/null || true
+    wait "${_NP_CUR_TPID}" 2>/dev/null || true
+    _NP_CUR_TPID=""
+  fi
+  for p in ${_NP_CUR_W_PIDS[@]+"${_NP_CUR_W_PIDS[@]}"}; do
+    kill "${p}" 2>/dev/null || true
+  done
+  for p in ${_NP_CUR_W_PIDS[@]+"${_NP_CUR_W_PIDS[@]}"}; do
+    wait "${p}" 2>/dev/null || true
+  done
+  _NP_CUR_W_PIDS=()
+  if [[ "${_NP_FD4_OPEN}" -eq 1 ]]; then
+    _NP_FD4_OPEN=0
+    exec 4>&-
+  fi
+}
+
 naoko_parallel_exec_one() {
-  local fn_name="$1" tid="$2" rc=0
+  local fn_name="$1" tid="$2" rc=0 cpid=""
   {
     {
       "${fn_name}" "${tid}" 2>&3 \
         | LC_ALL=C awk -v pfx="D|${tid}|" "${_NAOKO_PARALLEL_AWK_PKT}" >&4
     } 3>&1 \
       | LC_ALL=C awk -v pfx="W|${tid}|" "${_NAOKO_PARALLEL_AWK_PKT}" >&4
-  } || rc=$?
-  printf 'E|%d|%d\n' "${tid}" "${rc}" >&4
+  } &
+  cpid=$!; _NP_ACTIVE_CHILD="${cpid}"
+  wait "${cpid}" 2>/dev/null || rc=$?
+  _NP_ACTIVE_CHILD=""
+  printf 'E|%d|%d\n' "${tid}" "${rc}" >&4 2>/dev/null || return 1
 }
 
 naoko_parallel_worker_loop() {
   local w="$1" w_cnt="$2" n_tasks="$3" n_ns="$4" fn_name="$5" pace_on="$6"
   local idx="${w}" t=1
-  _NP_PIPE_ACTIVE=1
+  _NP_PIPE_ACTIVE=1; _NP_ACTIVE_CHILD=""
+  trap 'if [[ -n "${_NP_ACTIVE_CHILD}" ]]; then kill "${_NP_ACTIVE_CHILD}" 2>/dev/null || true; wait "${_NP_ACTIVE_CHILD}" 2>/dev/null || true; fi; exit 143' INT TERM HUP
   naoko_parallel_stagger_worker "${w}" "${pace_on}"
   if [[ "${w}" -eq 1 ]]; then
     while [[ "${t}" -le "${n_tasks}" ]]; do
       if [[ -n "${_NP_TASK_SERIAL[${t}]:-}" ]]; then
-        naoko_parallel_exec_one "${fn_name}" "${t}"
+        naoko_parallel_exec_one "${fn_name}" "${t}" || return 0
       fi
       t=$((t + 1))
     done
   fi
   while [[ "${idx}" -le "${n_ns}" ]]; do
     t="${_NP_ORDER[${idx}]}"
-    naoko_parallel_exec_one "${fn_name}" "${t}"
+    naoko_parallel_exec_one "${fn_name}" "${t}" || return 0
     idx=$((idx + w_cnt))
   done
 }
 
 naoko_parallel_ticker_loop() {
-  while :; do
+  local ticks=0 max_t="${NAOKO_PARALLEL_MAX_TICKS}"
+  while [[ "${ticks}" -lt "${max_t}" ]]; do
+    ticks=$((ticks + 1))
     sleep 0.08 >/dev/null 2>&1 4>&- || sleep 1 >/dev/null 2>&1 4>&-
     printf 'T|1|0\n' >&4 2>/dev/null || break
   done
@@ -242,24 +282,30 @@ naoko_parallel_ticker_loop() {
 
 naoko_parallel_spawn_group() {
   local w_cnt="$1" n_tasks="$2" n_ns="$3" fn_name="$4" pace_on="$5" show_ui="$6"
-  local w=1 wpids=() tpid="" wp=""
+  local w=1 wp=""
+  _NP_CUR_W_PIDS=(); _NP_CUR_TPID=""; _NP_FD4_OPEN=0
+  trap 'naoko_parallel_kill_children' EXIT
+  trap 'naoko_parallel_kill_children; exit 129' HUP
+  trap 'naoko_parallel_kill_children; exit 130' INT
+  trap 'naoko_parallel_kill_children; exit 143' TERM
   exec 4>&1
+  _NP_FD4_OPEN=1
   if [[ "${show_ui}" == "1" && "${_NAOKO_UI_TTY:-0}" -eq 1 ]]; then
     naoko_parallel_ticker_loop &
-    tpid=$!
+    _NP_CUR_TPID=$!
   fi
   while [[ "${w}" -le "${w_cnt}" ]]; do
     naoko_parallel_worker_loop "${w}" "${w_cnt}" "${n_tasks}" "${n_ns}" "${fn_name}" "${pace_on}" &
-    wpids[${w}]=$!; w=$((w + 1))
+    _NP_CUR_W_PIDS[${w}]=$!; w=$((w + 1))
   done
-  for wp in "${wpids[@]}"; do wait "${wp}" || true; done
-  if [[ -n "${tpid}" ]]; then kill "${tpid}" 2>/dev/null || true; wait "${tpid}" 2>/dev/null || true; fi
-  exec 4>&-
+  for wp in ${_NP_CUR_W_PIDS[@]+"${_NP_CUR_W_PIDS[@]}"}; do wait "${wp}" 2>/dev/null || true; done
+  _NP_CUR_W_PIDS=()
+  naoko_parallel_kill_children
 }
 
 naoko_parallel_collect() {
-  local n_tasks="$1" show_ui="${2:-0}" pkt="" kind="" rest="" tid="" a="" b="" i=1 done_n=0 any_err=0
-  local d_buf=() w_buf=() d_seq=() w_seq=() e_seen=() e_rc=()
+  local n_tasks="$1" show_ui="${2:-0}" pkt="" kind="" rest="" tid="" a="" b="" done_n=0 any_err=0
+  local d_seq=() w_seq=() e_seen=()
   while IFS= read -r pkt || [[ -n "${pkt}" ]]; do
     kind="${pkt%%|*}"; rest="${pkt#*|}"
     tid="${rest%%|*}"; rest="${rest#*|}"
@@ -272,18 +318,20 @@ naoko_parallel_collect() {
         a="${rest%%|*}"; b="${rest#*|}"
         if [[ -n "${_NAOKO_UI_SH_LOADED:-}" ]]; then naoko_ui_bottle_update "${tid}" "${a}" "${b}"; fi ;;
       D)
-        a="${rest%%|*}"; b="${rest#*|}"
+        a="${rest%%|*}"
         [[ "${a}" -eq $(( ${d_seq[${tid}]:-0} + 1 )) ]] || return 1
-        d_seq[${tid}]="${a}"; d_buf[${tid}]="${d_buf[${tid}]:-}${b}" ;;
+        d_seq[${tid}]="${a}"; printf '%s\n' "${pkt}" ;;
       W)
-        a="${rest%%|*}"; b="${rest#*|}"
+        a="${rest%%|*}"
         [[ "${a}" -eq $(( ${w_seq[${tid}]:-0} + 1 )) ]] || return 1
-        w_seq[${tid}]="${a}"; w_buf[${tid}]="${w_buf[${tid}]:-}${b}" ;;
+        w_seq[${tid}]="${a}"; printf '%s\n' "${pkt}" ;;
       E)
         if [[ "${e_seen[${tid}]:-0}" -eq 0 ]]; then
-          e_seen[${tid}]=1; e_rc[${tid}]="${rest%%|*}"; done_n=$((done_n + 1))
-          if [[ "${e_rc[${tid}]}" != "0" ]]; then any_err=1; a="0"; else a="1"; fi
-          if [[ "${show_ui}" == "1" && -n "${_NAOKO_UI_SH_LOADED:-}" ]]; then naoko_ui_mark_lane_done "${tid}" "${a}"; fi
+          e_seen[${tid}]=1; a="${rest%%|*}"; done_n=$((done_n + 1))
+          printf 'E|%d|%s\n' "${tid}" "${a}"
+          if [[ "${a}" != "0" ]]; then any_err=1; b="0"; else b="1"; fi
+          if [[ "${show_ui}" == "1" && -n "${_NAOKO_UI_SH_LOADED:-}" ]]; then naoko_ui_mark_lane_done "${tid}" "${b}"; fi
+          [[ "${done_n}" -lt "${n_tasks}" ]] || break
         fi ;;
     esac
   done
@@ -291,44 +339,40 @@ naoko_parallel_collect() {
   if [[ "${show_ui}" == "1" && -n "${_NAOKO_UI_SH_LOADED:-}" ]]; then
     if [[ "${any_err}" -eq 0 ]]; then naoko_ui_bottle_finish 1; else naoko_ui_bottle_finish 0; fi
   fi
-  while [[ "${i}" -le "${n_tasks}" ]]; do
-    [[ "${e_seen[${i}]:-0}" -eq 1 ]] || return 1
-    printf 'R|%d|%s|%s\n' "${i}" "${e_rc[${i}]:-1}" "${d_buf[${i}]:-}"
-    if [[ -n "${w_buf[${i}]:-}" ]]; then printf 'M|%d|%s\n' "${i}" "${w_buf[${i}]}"; fi
-    i=$((i + 1))
-  done
 }
 
-naoko_parallel_unesc_str() {
-  local esc="${1:-}" out=""
-  case "${esc}" in
-    *\\*)
-      out="$(_NP_ESC="${esc}" LC_ALL=C awk "${_NAOKO_PARALLEL_AWK_UNESC}" </dev/null)"
-      printf '%s' "${out%X}" ;;
-    *) printf '%s' "${esc}" ;;
-  esac
+naoko_parallel_unesc_pkt_stream() {
+  local target_kind="$1" target_tid="$2" out=""
+  out="$(LC_ALL=C awk -v tk="${target_kind}" -v tt="${target_tid}" "${_NAOKO_PARALLEL_AWK_UNPKT}")" || return 1
+  printf '%s' "${out%X}"
 }
 
 naoko_parallel_unpack() {
-  local n_tasks="$1" packed="$2" rem="$2" ln="" kind="" rest="" tid="" rc_s="" esc="" i=1
+  local n_tasks="$1" packed="$2" nl_p="" rc_map="" rem="" ln="" tid="" rc_s="" has_w=0 i=1
   _NP_FIRST_ERR_RC=0; _NP_OUT=(); _NP_ERR=(); _NP_RC=()
+  nl_p=$'\n'"${packed}"
+  case "${nl_p}" in *$'\nW|'*) has_w=1 ;; esac
+  rc_map="$(printf '%s\n' "${packed}" | LC_ALL=C awk -F '|' '$1 == "E" { print $2 "|" $3 }')"
+  rem="${rc_map}"
   while [[ -n "${rem}" ]]; do
     case "${rem}" in *$'\n'*) ln="${rem%%$'\n'*}"; rem="${rem#*$'\n'}" ;; *) ln="${rem}"; rem="" ;; esac
     [[ -n "${ln}" ]] || continue
-    kind="${ln%%|*}"; rest="${ln#*|}"
-    tid="${rest%%|*}"; rest="${rest#*|}"
-    case "${kind}" in
-      R)
-        rc_s="${rest%%|*}"; esc="${rest#*|}"
-        _NP_RC[${tid}]="${rc_s}"
-        _NP_OUT[${tid}]="$(naoko_parallel_unesc_str "${esc}")"
-        if [[ "${rc_s}" != "0" && "${_NP_FIRST_ERR_RC}" -eq 0 ]]; then _NP_FIRST_ERR_RC="${rc_s}"; fi ;;
-      M)
-        _NP_ERR[${tid}]="$(naoko_parallel_unesc_str "${rest}")" ;;
-    esac
+    tid="${ln%%|*}"; rc_s="${ln#*|}"
+    _NP_RC[${tid}]="${rc_s}"
+    if [[ "${rc_s}" != "0" && "${_NP_FIRST_ERR_RC}" -eq 0 ]]; then _NP_FIRST_ERR_RC="${rc_s}"; fi
   done
   while [[ "${i}" -le "${n_tasks}" ]]; do
     [[ -n "${_NP_RC[${i}]:-}" ]] || return 1
+    case "${nl_p}" in
+      *$'\nD|'"${i}"'|'*) _NP_OUT[${i}]="$(printf '%s\n' "${packed}" | naoko_parallel_unesc_pkt_stream "D" "${i}")" ;;
+      *) _NP_OUT[${i}]="" ;;
+    esac
+    if [[ "${has_w}" -eq 1 ]]; then
+      case "${nl_p}" in
+        *$'\nW|'"${i}"'|'*) _NP_ERR[${i}]="$(printf '%s\n' "${packed}" | naoko_parallel_unesc_pkt_stream "W" "${i}")" ;;
+        *) _NP_ERR[${i}]="" ;;
+      esac
+    else _NP_ERR[${i}]=""; fi
     i=$((i + 1))
   done
 }
@@ -356,7 +400,7 @@ naoko_parallel_run_pool() {
     while [[ "${t}" -le "${n_tasks}" ]]; do
       _UI_DET_PRESET[${t}]="${_NP_TASK_DET[${t}]:-1}"; t=$((t + 1))
     done
-    naoko_ui_bottle_start "${n_tasks}" "${labels[@]}"
+    naoko_ui_bottle_start "${n_tasks}" ${labels[@]+"${labels[@]}"}
   fi
   packed="$(naoko_parallel_spawn_group "${w_cnt}" "${n_tasks}" "${n_ns}" "${fn_name}" "${pace_on}" "${show_ui}" \
     | naoko_parallel_collect "${n_tasks}" "${show_ui}")" || pool_rc=$?
