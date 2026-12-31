@@ -21,7 +21,7 @@ _NK_P_MAXK=5; _NK_P_BRW=0; _NK_P_UA=""; _NK_P_CK=""; _NK_P_VDIR=""; _NK_P_JAR=""
 _NK_T2_N=0; _NK_T2_LLM_TID=0; _NK_OA_RAW=0; _NK_OA_META=0; _NK_OA_MINC=0
 _NK_T2_KIND=(); _NK_T2_CAND=(); _NK_T2_PAGE=(); _NK_ST_AID=(); _NK_ST_NM=(); _NK_ST_WC=()
 _NK_CLI_JOBS=""; _NK_ABORT_ON_ERR=0; _NK_T2_LLM_STUBS=""
-_NK_W_POOL=(); _NK_W_POOL_N=0; _NK_W_SEEN=""; _NK_W_ENR=""
+_NK_W_POOL=(); _NK_W_POOL_N=0; _NK_W_SEEN=""; _NK_W_ENR=""; _NK_W_PRIMARY_SRC="oa"; _NK_WAVE_FAILED=0
 
 naoko_cleanup_trap() {
   [[ "${_NAOKO_RUNTIME_CLEANED}" -eq 0 ]] || return 0
@@ -789,23 +789,28 @@ naoko_push_split_cand() {
 }
 
 naoko_fetch_reserve_stubs() {
-  local excl_nl="$1" want_k="$2" src="${NAOKO_CONFIG_ENGINES:-@ram}"
+  local excl_nl="$1" want_k="$2" allow_xprov="${3:-0}" src="${NAOKO_CONFIG_ENGINES:-@ram}"
   local caps="" mp=2 p=2 resp="" raw="" acc="" rc=0 gs_s=""
-  caps="$(naoko_engine_page_caps "openalex_authors")"; mp="${caps%%$'\t'*}"
-  while [[ "${p}" -le "${mp}" ]]; do
-    resp="$(naoko_http_execute_engine "${src}" "openalex_authors" "-" "${_NK_P_NAME}" "" "" "" "${p}" "" "${_NK_P_UA}" "${_NK_P_CK}" "${_NK_P_VDIR}" "cited_by_count:desc" "${_NK_P_JAR}" 2>/dev/null)" || break
-    raw="$(printf '%s\n' "${resp}" | naoko_core_openalex_authors_to_stubs - 2>/dev/null)" || break
-    [[ -n "${raw}" ]] || break
-    acc="${acc:+${acc}$'\n'}${raw}"; p=$((p + 1))
-  done
-  p=1; caps="$(naoko_engine_page_caps "semanticscholar_author_search")"; mp="${caps%%$'\t'*}"
-  while [[ "${p}" -le "${mp}" ]]; do
-    resp="$(naoko_http_execute_engine "${src}" "semanticscholar_author_search" "-" "${_NK_P_NAME}" "" "" "" "${p}" "" "${_NK_P_UA}" "${_NK_P_CK}" "${_NK_P_VDIR}" "cited_by_count:desc" "${_NK_P_JAR}" 2>/dev/null)" || break
-    raw="$(printf '%s\n' "${resp}" | naoko_core_s2_authors_to_stubs - 2>/dev/null)" || break
-    [[ -n "${raw}" ]] || break
-    acc="${acc:+${acc}$'\n'}${raw}"; p=$((p + 1))
-  done
-  if [[ "${_NK_P_BRW}" == "1" ]]; then
+  if [[ "${_NK_W_PRIMARY_SRC}" == "oa" || "${allow_xprov}" == "1" ]]; then
+    caps="$(naoko_engine_page_caps "openalex_authors")"; mp="${caps%%$'\t'*}"
+    while [[ "${p}" -le "${mp}" ]]; do
+      resp="$(naoko_http_execute_engine "${src}" "openalex_authors" "-" "${_NK_P_NAME}" "" "" "" "${p}" "" "${_NK_P_UA}" "${_NK_P_CK}" "${_NK_P_VDIR}" "cited_by_count:desc" "${_NK_P_JAR}" 2>/dev/null)" || break
+      raw="$(printf '%s\n' "${resp}" | naoko_core_openalex_authors_to_stubs - 2>/dev/null)" || break
+      [[ -n "${raw}" ]] || break
+      acc="${acc:+${acc}$'\n'}${raw}"; p=$((p + 1))
+    done
+  fi
+  if [[ "${_NK_W_PRIMARY_SRC}" == "s2" || "${allow_xprov}" == "1" ]]; then
+    p=2; [[ "${allow_xprov}" == "1" ]] && p=1
+    caps="$(naoko_engine_page_caps "semanticscholar_author_search")"; mp="${caps%%$'\t'*}"
+    while [[ "${p}" -le "${mp}" ]]; do
+      resp="$(naoko_http_execute_engine "${src}" "semanticscholar_author_search" "-" "${_NK_P_NAME}" "" "" "" "${p}" "" "${_NK_P_UA}" "${_NK_P_CK}" "${_NK_P_VDIR}" "cited_by_count:desc" "${_NK_P_JAR}" 2>/dev/null)" || break
+      raw="$(printf '%s\n' "${resp}" | naoko_core_s2_authors_to_stubs - 2>/dev/null)" || break
+      [[ -n "${raw}" ]] || break
+      acc="${acc:+${acc}$'\n'}${raw}"; p=$((p + 1))
+    done
+  fi
+  if [[ "${_NK_P_BRW}" == "1" && "${allow_xprov}" == "1" && "${_NK_W_PRIMARY_SRC}" != "gs" ]]; then
     if resp="$(naoko_http_execute_engine "${src}" "google_scholar_profiles" "-" "${_NK_P_NAME}" "" "" "" 1 "" "${_NK_P_UA}" "${_NK_P_CK}" "${_NK_P_VDIR}" "cited_by_count:desc" "${_NK_P_JAR}" 2>/dev/null)"; then
       gs_s="$(printf '%s\n' "${resp}" | naoko_http_parse_html_snippets "html:gscholar_authors" "-" 2>/dev/null || true)"
       [[ -n "${gs_s}" ]] && raw="$(printf '%s\n' "${gs_s}" | _NK_NM="${_NK_P_NAME}" LC_ALL=C awk -F '\t' '
@@ -825,6 +830,9 @@ naoko_load_pool_stubs() {
     case "${rem}" in *$'\n'*) ln="${rem%%$'\n'*}"; rem="${rem#*$'\n'}" ;; *) ln="${rem}"; rem="" ;; esac
     [[ -n "${ln}" ]] || continue
     aid="${ln%%$'\t'*}"
+    if [[ "${_NK_W_POOL_N}" -eq 0 ]]; then
+      case "${aid}" in GS:*) _NK_W_PRIMARY_SRC="gs" ;; S2:*) _NK_W_PRIMARY_SRC="s2" ;; *) _NK_W_PRIMARY_SRC="oa" ;; esac
+    fi
     case $'\n'"${_NK_W_SEEN}"$'\n' in *$'\n'"${aid}"$'\n'*) continue ;; esac
     _NK_W_SEEN="${_NK_W_SEEN:+${_NK_W_SEEN}$'\n'}${aid}"
     _NK_W_POOL_N=$((_NK_W_POOL_N + 1))
@@ -837,7 +845,7 @@ naoko_exec_cand_wave() {
   local strict_err="$7" quiet="$8" max_k="$9" fld_opt="${10}" deg_opt="${11}" pdoc_opt="${12}"
   local hon_opt="${13}" py_opt="${14}" brd_opt="${15}" gr_opt="${16}" cur_yr="${17}" user_seed="${18}"
   local idx=1 line="" wave_stubs="" w_pace="${pace_on}" raw_w="" eline="" base15="" st_lines=() st_orcs=()
-  _NK_ST_AID=(); _NK_ST_NM=(); _NK_ST_WC=()
+  _NK_ST_AID=(); _NK_ST_NM=(); _NK_ST_WC=(); _NK_WAVE_FAILED=0
   while [[ "${idx}" -le "${batch_n}" ]]; do
     line="${_NK_W_POOL[$((start_i + idx - 1))]}"
     st_lines[${idx}]="${line}"; wave_stubs="${wave_stubs:+${wave_stubs}$'\n'}${line}"
@@ -862,13 +870,13 @@ naoko_exec_cand_wave() {
       if ! raw_w="$(naoko_reassemble_cand_raw "${idx}")"; then
         if [[ "${strict_err}" == "1" ]]; then naoko_core_log_err "Retrieval failed while fetching works for candidate: ${_NK_ST_AID[${idx}]}"; return 1; fi
         [[ "${quiet}" == "1" ]] || naoko_core_log_warn "Retrieval failed for candidate ${_NK_ST_AID[${idx}]}; advancing to next candidate."
-        idx=$((idx + 1)); continue
+        _NK_WAVE_FAILED=$((_NK_WAVE_FAILED + 1)); idx=$((idx + 1)); continue
       fi
       naoko_unpack_dedup_works "${raw_w}"
     elif ! naoko_fetch_works_for_author "${_NK_ST_AID[${idx}]}" "${_NK_P_UA}" "${_NK_P_CK}" "${_NK_P_VDIR}" "${_NK_ST_NM[${idx}]}" "${_NK_P_JAR}"; then
       if [[ "${strict_err}" == "1" ]]; then naoko_core_log_err "Retrieval failed while fetching works for candidate: ${_NK_ST_AID[${idx}]}"; return 1; fi
       [[ "${quiet}" == "1" ]] || naoko_core_log_warn "Retrieval failed for candidate ${_NK_ST_AID[${idx}]}; advancing to next candidate."
-      idx=$((idx + 1)); continue
+      _NK_WAVE_FAILED=$((_NK_WAVE_FAILED + 1)); idx=$((idx + 1)); continue
     fi
     eline=""; if [[ -n "${_NK_W_ENR}" ]]; then eline="$(naoko_json_match_enrichment_row "${_NK_ST_AID[${idx}]}" "${st_orcs[${idx}]}" "${idx}" "${wave_stubs}" "${_NK_W_ENR}")"; fi
     base15="$(naoko_merge_candidate_meta "${st_lines[${idx}]}" "${eline}" "${fld_opt}" "${deg_opt}" "${pdoc_opt}" "${hon_opt}" "${py_opt}" "${brd_opt}" "${gr_opt}")"
@@ -883,21 +891,23 @@ naoko_assemble_live_batch() {
   local max_k="${12}" u_ua="${13}" u_ck="${14}" v_dir="${15}" live_jar="${16:-}"
   local j_http="${17:-1}" pace_on="${18:-0}" run_llm="${19:-0}" show_ui="${20:-0}"
   local strict_err="${21:-1}" quiet="${22:-0}"
-  local cursor=1 wave=0 reserve_done=0 need=0 avail=0 batch_n=0 llm_w="${run_llm}" more="" r_noun="profiles"
+  local cursor=1 wave=0 reserve_done=0 deficit=0 xprov=0 need=0 avail=0 batch_n=0 llm_w="${run_llm}" more="" r_noun="profiles"
   _NK_P_UA="${u_ua}"; _NK_P_CK="${u_ck}"; _NK_P_VDIR="${v_dir}"; _NK_P_JAR="${live_jar}"
-  _NK_W_POOL=(); _NK_W_POOL_N=0; _NK_W_SEEN=""; _NK_W_ENR="${enr_tsv}"; _NK_T2_LLM_STUBS=""
+  _NK_W_POOL=(); _NK_W_POOL_N=0; _NK_W_SEEN=""; _NK_W_ENR="${enr_tsv}"; _NK_T2_LLM_STUBS=""; _NK_W_PRIMARY_SRC="oa"
   naoko_reset_batch_ram
   naoko_load_pool_stubs "${stubs_tsv}"
   while [[ "${_NK_CAND_COUNT}" -lt "${max_k}" && "${wave}" -lt 6 ]]; do
     if [[ "${cursor}" -gt "${_NK_W_POOL_N}" ]]; then
-      [[ "${strict_err}" == "0" && "${reserve_done}" -eq 0 && -n "${_NK_P_NAME}" ]] || break
-      reserve_done=1
-      more="$(naoko_fetch_reserve_stubs "${_NK_W_SEEN}" "$((max_k - _NK_CAND_COUNT + 8))")"
+      [[ "${strict_err}" == "0" && "${deficit}" -gt 0 && "${reserve_done}" -eq 0 && -n "${_NK_P_NAME}" ]] || break
+      reserve_done=1; xprov=0; [[ "${_NK_CAND_COUNT}" -eq 0 ]] && xprov=1
+      more="$(naoko_fetch_reserve_stubs "${_NK_W_SEEN}" "$((deficit + 8))" "${xprov}")"
       naoko_load_pool_stubs "${more}"
       [[ "${cursor}" -le "${_NK_W_POOL_N}" ]] || break
     fi
     wave=$((wave + 1))
-    need=$((max_k - _NK_CAND_COUNT)); avail=$((_NK_W_POOL_N - cursor + 1))
+    need=$((max_k - _NK_CAND_COUNT))
+    if [[ "${wave}" -gt 1 && "${deficit}" -lt "${need}" ]]; then need="${deficit}"; fi
+    avail=$((_NK_W_POOL_N - cursor + 1))
     batch_n="${need}"; if [[ "${avail}" -lt "${batch_n}" ]]; then batch_n="${avail}"; fi
     if [[ "${wave}" -gt 1 ]]; then
       r_noun="profiles"; [[ "${batch_n}" -eq 1 ]] && r_noun="profile"
@@ -906,7 +916,10 @@ naoko_assemble_live_batch() {
     naoko_exec_cand_wave "${cursor}" "${batch_n}" "${j_http}" "${pace_on}" "${llm_w}" "${show_ui}" \
       "${strict_err}" "${quiet}" "${max_k}" "${fld_opt}" "${deg_opt}" "${pdoc_opt}" "${hon_opt}" \
       "${py_opt}" "${brd_opt}" "${gr_opt}" "${cur_yr}" "${user_seed}" || return 1
+    if [[ "${wave}" -eq 1 ]]; then deficit="${_NK_WAVE_FAILED}"
+    else deficit=$((deficit - batch_n + _NK_WAVE_FAILED)); fi
     cursor=$((cursor + batch_n)); llm_w=0
+    [[ "${deficit}" -gt 0 ]] || break
   done
   if [[ "${_NK_CAND_COUNT}" -eq 0 ]]; then
     naoko_core_log_err "Retrieval failed while fetching works for all discovered candidates."

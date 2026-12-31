@@ -87,8 +87,9 @@ function _zc_emit_byte(b,   lo) {
   WIN[WPOS] = b; WPOS = (WPOS + 1) % 32768
   lo = CRC % 256
   CRC = _cx_xor32((CRC - lo) / 256, CRCTAB[BX[lo * 256 + b]])
-  if (b != 0 || !STRIP_NUL) {
-    OBUF = OBUF ((b == 0) ? sprintf("%c", 0) : CHR[b])
+  if (b == 0 && !STRIP_NUL) { _zc_fail(4) }
+  if (b != 0) {
+    OBUF = OBUF CHR[b]
     if (length(OBUF) >= 4096) { printf "%s", OBUF; OBUF = "" }
   }
 }
@@ -407,9 +408,11 @@ BEGIN {
   err_code = 0
   if (fmode == "pack") {
     _zf_init_enc()
-    cid = ENVIRON["_NCZ_CID"]; fidx = 0; nf = 0; HBUF = ""
+    cid = ENVIRON["_NCZ_CID"]; fidx = (base_idx + 0); nf = 0; HBUF = ""
   } else {
-    FS = "|"; target_cid = ENVIRON["_NCZ_CID"]
+    FS = "|"; target_cid = ENVIRON["_NCZ_CID"]; cur_stg = 0
+    n_bcids = split(ENVIRON["_NCZ_BUNDLE_CIDS"], BCID, ",")
+    for (i = 1; i <= n_bcids; i++) { BCID_ORD[BCID[i]] = i }
   }
 }
 fmode == "pack" {
@@ -421,6 +424,25 @@ fmode == "pack" {
     HBUF = substr(HBUF, 16385)
     fidx++; _zf_pack_frame(cid, fidx, 8192)
   }
+}
+fmode == "unpack_bundle" {
+  if (NF != 5 || n_bcids < 1) { _zc_fail(4) }
+  cid = $1; fidx = $2 + 0; exp_len = $3 + 0; exp_crc = _cx_hex32(tolower($4))
+  if (!(cid in BCID_ORD)) { _zc_fail(4) }
+  stg = BCID_ORD[cid]
+  if (stg < cur_stg) { _zc_fail(4) }
+  if (stg > cur_stg) {
+    if (stg != cur_stg + 1) { _zc_fail(4) }
+    if (cur_stg >= 1) { printf "\n__NAOKO_CFG_SEP_%d__\n", cur_stg }
+    cur_stg = stg
+  }
+  SEEN_CNT[stg]++
+  if (fidx != SEEN_CNT[stg]) { _zc_fail(4) }
+  if (exp_len <= 0 || exp_len > 1048576 || $4 !~ /^[0-9a-fA-F]+$/ || length($4) != 8) { _zc_fail(4) }
+  _zf_b85_dec($5)
+  IN_MODE = "arr"; STRIP_NUL = 0; BPOS = 0; DATA_END = NIN; BYTE_CAP = exp_len
+  _zc_inflate_stream()
+  if (OUT_N != exp_len || CRC != exp_crc) { _zc_fail(4) }
 }
 fmode == "unpack" {
   if (NF != 5) { next }
@@ -435,6 +457,10 @@ fmode == "unpack" {
 }
 END {
   if (err_code != 0) { exit err_code }
+  if (fmode == "unpack_bundle") {
+    if (n_bcids < 1 || cur_stg != n_bcids) { _zc_fail(4) }
+    for (i = 1; i <= n_bcids; i++) { if (SEEN_CNT[i] < 1) _zc_fail(4) }
+  }
   if (fmode == "pack" && length(HBUF) > 0) {
     if ((length(HBUF) % 2) != 0) { _zc_fail(4) }
     nf = length(HBUF) / 2
@@ -495,4 +521,160 @@ naoko_compress_unpack_frames() {
   naoko_compress_require_deps || return 1
   _NCZ_CID="${config_id}" LC_ALL=C awk -v fmode="unpack" \
     "${_NAOKO_CRYPTO_AWK_KERNEL}${_NAOKO_COMPRESS_AWK_INFLATE_CORE}${_NAOKO_COMPRESS_AWK_FRAMES}"
+}
+
+readonly _NAOKO_COMPRESS_AWK_LINK_MAIN='
+function _lk_fail(c) { err_code = c; exit c }
+function _lk_inline(rel,   inc, n_ln, iln) {
+  if (rel == "" || rel ~ /\.\./ || substr(rel, 1, 1) == "/" || rel !~ /^[A-Za-z0-9_.\/-]+$/) { _lk_fail(3) }
+  inc = root "/src/" rel; n_ln = 0
+  while ((getline iln < inc) > 0) {
+    n_ln++; if (n_ln > 50000) { close(inc); _lk_fail(3) }
+    if (n_ln == 1 && iln ~ /^#!/) { continue }
+    if (iln ~ /^\[\[ -n "\$\{_NAOKO_[A-Z0-9_]+_SH_LOADED:-\}" \]\] && return 0$/) { continue }
+    print iln
+  }
+  close(inc)
+  if (n_ln < 1) { _lk_fail(3) }
+  print ""
+}
+function _lk_emit_hydrate(   k, sep) {
+  printf "readonly _NAOKO_EMBEDDED_CFG_FRAMES=%s%s%s\n", SQ, ENVIRON["_NCZ_FRAMES"], SQ
+  printf "readonly _NAOKO_EMBEDDED_CFG_CIDS=\"%s\"\n", ENVIRON["_NCZ_CIDS"]
+  for (k = 1; k <= n_vars; k++) { printf "%s=\"\"\n", VARS[k] }
+  print ""; print "naoko_boot_hydrate_ram() {"
+  print "  local arg=\"\" q=0 raw=\"\" part=\"\""
+  print "  for arg in \"$@\"; do"
+  print "    case \"${arg}\" in -h|--help|--version|--cookie-help) return 0 ;; -q|--quiet) q=1 ;; esac"
+  print "  done"
+  print "  if [[ \"${q}\" -eq 0 && \"${TERM:-dumb}\" != \"dumb\" && -t 2 ]]; then"
+  printf "    naoko_ui_init 0; naoko_ui_phase \"Unpacking embedded scientometric priors (%s)\"\n", ENVIRON["_NCZ_LABELS"]
+  print "  fi"
+  printf "  raw=\"$(printf %s%%s%sn%s \"${_NAOKO_EMBEDDED_CFG_FRAMES}\" | naoko_compress_unpack_bundle \"${_NAOKO_EMBEDDED_CFG_CIDS}\")\" || {\n", SQ, BS, SQ
+  print "    naoko_core_log_err \"Embedded configuration integrity check failed (CRC-32 mismatch).\"; return 1"
+  print "  }"
+  for (k = 1; k < n_vars; k++) {
+    sep = "$" SQ BS "n" SQ "__NAOKO_CFG_SEP_" k "__$" SQ BS "n" SQ
+    printf "  part=\"${raw%%%%%s*}\"; while [[ \"${part}\" == *$%s%sn%s ]]; do part=\"${part%%$%s%sn%s}\"; done; %s=\"${part}\"; raw=\"${raw#*%s}\"\n", sep, SQ, BS, SQ, SQ, BS, SQ, VARS[k], sep
+  }
+  if (n_vars >= 1) { printf "  %s=\"${raw}\"\n", VARS[n_vars] }
+  print "}"; print ""; print "naoko_boot_hydrate_ram \"$@\""
+}
+BEGIN {
+  SQ = sprintf("%c", 39); BS = sprintf("%c", 92); err_code = 0; skip_fn = 0; hydrated = 0; inlined = 0
+  root = ENVIRON["_NCZ_ROOT"]; n_vars = split(ENVIRON["_NCZ_VARS"], VARS, ",")
+}
+lmode == "scan" {
+  if ($0 ~ /^readonly NAOKO_CONFIG_[A-Z0-9_]+="\$\{NAOKO_SRC_DIR\}\/[^"]+"$/) {
+    k = $0; sub(/^readonly /, "", k); sub(/=.*$/, "", k)
+    r = $0; sub(/^.*\$\{NAOKO_SRC_DIR\}\//, "", r); sub(/"$/, "", r)
+    CFG_REL[k] = r; next
+  }
+  if ($0 ~ /^_NAOKO_CFG_[A-Z0-9_]+="\$\(cat < "\$\{NAOKO_CONFIG_[A-Z0-9_]+\}"\)"$/) {
+    v = $0; sub(/=.*$/, "", v)
+    p = $0; sub(/^.*\$\{/, "", p); sub(/\}.*$/, "", p)
+    cid = p; sub(/^NAOKO_CONFIG_/, "", cid)
+    if (!(p in CFG_REL)) { _lk_fail(3) }
+    printf "%s\t%s\t%s\n", cid, v, CFG_REL[p]
+  }
+  next
+}
+NR == 1 && /^#!/ { print $0; print "# Generated deterministically from src/main.sh by Makefile. Do not edit by hand."; next }
+skip_fn { if ($0 ~ /^\}/) skip_fn = 0; next }
+/^naoko_resolve_src_dir\(\)[[:space:]]*\{/ { skip_fn = 1; next }
+/^NAOKO_SRC_DIR=/ || /^readonly NAOKO_SRC_DIR$/ { next }
+/^set -euo pipefail$/ { print $0; print "readonly _NAOKO_MONOLITHIC=1"; next }
+/^source "\$\{NAOKO_SRC_DIR\}\/[^"]+"$/ {
+  rel = $0; sub(/^source "\$\{NAOKO_SRC_DIR\}\//, "", rel); sub(/"$/, "", rel)
+  _lk_inline(rel); inlined++; next
+}
+/^readonly NAOKO_CONFIG_[A-Z0-9_]+="\$\{NAOKO_SRC_DIR\}\/[^"]+"$/ {
+  k = $0; sub(/=.*$/, "", k); print k "=\"@ram\""; next
+}
+/^_NAOKO_CFG_[A-Z0-9_]+="\$\(cat < "\$\{NAOKO_CONFIG_[A-Z0-9_]+\}"\)"$/ {
+  if (!hydrated) { hydrated = 1; _lk_emit_hydrate() }
+  next
+}
+{ print }
+END {
+  if (err_code != 0) { exit err_code }
+  if (lmode == "link" && (!hydrated || inlined < 1)) { exit 3 }
+}
+'
+
+_NCZ_SL_CID=()
+_NCZ_SL_IDX=()
+_NCZ_SL_HEX=()
+naoko_compress_slice_task() {
+  local t="$1"
+  printf '%s\n' "${_NCZ_SL_HEX[${t}]}" \
+    | _NCZ_CID="${_NCZ_SL_CID[${t}]}" LC_ALL=C awk -v fmode="pack" -v base_idx="${_NCZ_SL_IDX[${t}]}" \
+      "${_NAOKO_CRYPTO_AWK_KERNEL}${_NAOKO_COMPRESS_AWK_INFLATE_CORE}${_NAOKO_COMPRESS_AWK_FRAMES}"
+}
+
+naoko_compress_pack_parallel() {
+  local jobs="${1:-1}" spec="" cid="" fpath="" slices="" rem="" sl="" sidx=0 n_tasks=0 i=1
+  shift || return 1
+  naoko_compress_require_deps || return 1
+  _NCZ_SL_CID=(); _NCZ_SL_IDX=(); _NCZ_SL_HEX=()
+  if [[ -n "${_NAOKO_PARALLEL_SH_LOADED:-}" ]]; then naoko_parallel_reset; fi
+  for spec in "$@"; do
+    cid="${spec%%:*}"; fpath="${spec#*:}"
+    case "${cid}" in ''|*[!A-Za-z0-9_.-]*) return 1 ;; esac
+    [[ -f "${fpath}" && -r "${fpath}" && ! -L "${fpath}" ]] || return 1
+    slices="$(LC_ALL=C od -An -v -tx1 < "${fpath}" 2>/dev/null | LC_ALL=C awk '
+      { h = tolower($0); gsub(/[[:space:]]/, "", h); b = b h
+        while (length(b) >= 16384) { print substr(b, 1, 16384); b = substr(b, 16385) } }
+      END { if ((length(b) % 2) != 0 || (length(b) == 0 && NR == 0)) exit 4; if (length(b) > 0) print b }')" || return 1
+    sidx=0; rem="${slices}"
+    while [[ -n "${rem}" ]]; do
+      case "${rem}" in *$'\n'*) sl="${rem%%$'\n'*}"; rem="${rem#*$'\n'}" ;; *) sl="${rem}"; rem="" ;; esac
+      [[ -n "${sl}" ]] || continue
+      n_tasks=$((n_tasks + 1))
+      _NCZ_SL_CID[${n_tasks}]="${cid}"; _NCZ_SL_IDX[${n_tasks}]="${sidx}"; _NCZ_SL_HEX[${n_tasks}]="${sl}"
+      if [[ -n "${_NAOKO_PARALLEL_SH_LOADED:-}" ]]; then _NP_TASK_WEIGHT[${n_tasks}]="${#sl}"; fi
+      sidx=$((sidx + 1))
+    done
+  done
+  [[ "${n_tasks}" -gt 0 ]] || return 1
+  if [[ -n "${_NAOKO_PARALLEL_SH_LOADED:-}" && "${jobs}" -gt 1 && "${n_tasks}" -gt 1 ]]; then
+    naoko_parallel_run_pool "${jobs}" "${n_tasks}" naoko_compress_slice_task 0 0 0 || return 1
+    [[ "${_NP_FIRST_ERR_RC}" -eq 0 ]] || return 1
+    while [[ "${i}" -le "${n_tasks}" ]]; do printf '%s\n' "${_NP_OUT[${i}]}"; i=$((i + 1)); done
+    return 0
+  fi
+  while [[ "${i}" -le "${n_tasks}" ]]; do naoko_compress_slice_task "${i}" || return 1; i=$((i + 1)); done
+}
+
+naoko_compress_unpack_bundle() {
+  local cids_csv="${1:-ENGINES,PROMPTS,FIELDS}"
+  naoko_compress_require_deps || return 1
+  _NCZ_CID="" _NCZ_BUNDLE_CIDS="${cids_csv}" LC_ALL=C awk -v fmode="unpack_bundle" \
+    "${_NAOKO_CRYPTO_AWK_KERNEL}${_NAOKO_COMPRESS_AWK_INFLATE_CORE}${_NAOKO_COMPRESS_AWK_FRAMES}"
+}
+
+naoko_compress_compile_main() {
+  local root="${1:-.}" jobs="${2:-1}" main_f="" cfg_map="" rem="" ln=""
+  local cid="" vname="" rel="" bname="" cids_csv="" vars_csv="" lbls_csv="" frames="" specs=()
+  naoko_compress_require_deps || return 1
+  main_f="${root%/}/src/main.sh"
+  [[ -f "${main_f}" && -r "${main_f}" && ! -L "${main_f}" ]] || return 1
+  cfg_map="$(LC_ALL=C awk -v lmode="scan" "${_NAOKO_COMPRESS_AWK_LINK_MAIN}" < "${main_f}")" || return 1
+  [[ -n "${cfg_map}" ]] || return 1
+  rem="${cfg_map}"
+  while [[ -n "${rem}" ]]; do
+    case "${rem}" in *$'\n'*) ln="${rem%%$'\n'*}"; rem="${rem#*$'\n'}" ;; *) ln="${rem}"; rem="" ;; esac
+    [[ -n "${ln}" ]] || continue
+    cid="${ln%%$'\t'*}"; ln="${ln#*$'\t'}"; vname="${ln%%$'\t'*}"; rel="${ln#*$'\t'}"
+    bname="${rel##*/}"
+    cids_csv="${cids_csv:+${cids_csv},}${cid}"
+    vars_csv="${vars_csv:+${vars_csv},}${vname}"
+    lbls_csv="${lbls_csv:+${lbls_csv}, }${bname}"
+    specs=( ${specs[@]+"${specs[@]}"} "${cid}:${root%/}/src/${rel}" )
+  done
+  frames="$(naoko_compress_pack_parallel "${jobs}" "${specs[@]}")" || return 1
+  printf '%s\n' "${frames}" | naoko_compress_unpack_bundle "${cids_csv}" >/dev/null || return 1
+  _NCZ_ROOT="${root%/}" _NCZ_FRAMES="${frames}" _NCZ_CIDS="${cids_csv}" \
+    _NCZ_VARS="${vars_csv}" _NCZ_LABELS="${lbls_csv}" \
+    LC_ALL=C awk -v lmode="link" "${_NAOKO_COMPRESS_AWK_LINK_MAIN}" < "${main_f}"
 }

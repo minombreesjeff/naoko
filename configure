@@ -1,0 +1,218 @@
+#!/usr/bin/env bash
+# configure - Thin runtime-inheriting verification & attestation driver for naoko
+# Target baseline: GNU bash 3.2.57(1)-release (macOS/OS X Intel & ARM, BSDs, Debian, Slackware)
+# Zero hardcoded src/lib, src/config, src/frontend, or test-suite identifiers: all structure
+# and suite definitions are inherited dynamically from src/main.sh and src/harness/akagi.sh.
+set -euo pipefail
+
+naoko_cfg_resolve_root() {
+  local src="${BASH_SOURCE[0]}" p="" dir="" link="" hops=0
+  while [[ -L "${src}" && "${hops}" -lt 16 ]]; do
+    hops=$((hops + 1))
+    p="${src}"
+    while [[ "${p}" == */ && "${p}" != "/" ]]; do p="${p%/}"; done
+    case "${p}" in */*) p="${p%/*}"; [[ -n "${p}" ]] || p="/" ;; *) p="." ;; esac
+    dir="$(cd -P -- "${p}" >/dev/null 2>&1 && pwd -P)" || return 1
+    link="$(readlink "${src}")" || break
+    case "${link}" in /*) src="${link}" ;; *) src="${dir}/${link}" ;; esac
+  done
+  p="${src}"
+  while [[ "${p}" == */ && "${p}" != "/" ]]; do p="${p%/}"; done
+  case "${p}" in */*) p="${p%/*}"; [[ -n "${p}" ]] || p="/" ;; *) p="." ;; esac
+  cd -P -- "${p}" >/dev/null 2>&1 && pwd -P
+}
+
+naoko_cfg_load_src_libs() {
+  local root="$1" list="" rel=""
+  list="$(LC_ALL=C awk '
+    /^source "\$\{NAOKO_SRC_DIR\}\/lib\/[^"]+"$/ {
+      s = $0; sub(/^source "\$\{NAOKO_SRC_DIR\}\//, "", s); sub(/"$/, "", s); print s
+    }
+  ' < "${root}/src/main.sh")" || return 1
+  [[ -n "${list}" ]] || return 1
+  while [[ -n "${list}" ]]; do
+    case "${list}" in *$'\n'*) rel="${list%%$'\n'*}"; list="${list#*$'\n'}" ;; *) rel="${list}"; list="" ;; esac
+    [[ -n "${rel}" ]] && source "${root}/src/${rel}"
+  done
+}
+
+naoko_cfg_usage() {
+  local root="$1" suites=""
+  suites="$(bash "${root}/src/harness/akagi.sh" --list-suites 2>/dev/null || printf 'unavailable')"
+  printf '%s\n' \
+    "Usage: ./configure [--skip-tests=none|all|suite1,suite2,...] [-h|--help]" \
+    "" \
+    "Runs src/harness/akagi.sh against src/main.sh and, if and only if verification" \
+    "succeeds, writes cryptographic source attestation records (# NAOKO_ATTEST_V1)" \
+    "to ./config.status for Makefile." \
+    "" \
+    "Options:" \
+    "  --skip-tests=SPEC  Comma-separated test suites to skip (default: none)" \
+    "  -h, --help         Show this help summary and exit 0" \
+    "" \
+    "Available suites (inherited from src/harness/akagi.sh):" \
+    "  ${suites}"
+}
+
+naoko_cfg_check_prereqs() {
+  local root="$1" cmd="" f=""
+  for cmd in bash awk cat curl od; do
+    if ! command -v "${cmd}" >/dev/null 2>&1; then
+      printf '[ERROR] Missing required runtime primitive in PATH: %s\n' "${cmd}" >&2
+      return 1
+    fi
+  done
+  for f in "${root}/src/main.sh" "${root}/src/harness/akagi.sh"; do
+    if [[ ! -f "${f}" || ! -r "${f}" || -L "${f}" ]]; then
+      printf '[ERROR] Missing or unsafe required source file: %s\n' "${f}" >&2
+      return 1
+    fi
+  done
+  return 0
+}
+
+naoko_cfg_make_all() {
+  local root="${1:-}" hdr="" saved="" live="" jobs=1
+  [[ -n "${root}" ]] || root="$(naoko_cfg_resolve_root)" || return 1
+  if [[ ! -f "${root}/config.status" || ! -r "${root}/config.status" || -L "${root}/config.status" ]]; then
+    printf '[ERROR] Missing config.status. Run ./configure before running make.\n' >&2
+    return 1
+  fi
+  IFS= read -r hdr < "${root}/config.status" || true
+  if [[ "${hdr}" != "# NAOKO_ATTEST_V1" ]]; then
+    printf '[ERROR] Invalid config.status header. Run ./configure before running make.\n' >&2
+    return 1
+  fi
+  naoko_cfg_load_src_libs "${root}" || return 1
+  naoko_ui_init "${NAOKO_BUILD_QUIET:-0}"
+  naoko_ui_phase "Verifying config.status FIPS 180-4 SHA-256 source attestation"
+  saved="$(LC_ALL=C awk '!/^[[:space:]]*(#|$)/ { print }' < "${root}/config.status")"
+  live="$(naoko_crypto_attest_tree "${root}")" || { naoko_core_log_err "Source attestation failed."; return 1; }
+  if [[ -z "${saved}" || "${live}" != "${saved}" ]]; then
+    naoko_core_log_err "Source tree does not match config.status attestation. Re-run ./configure."
+    return 1
+  fi
+  jobs="$(naoko_parallel_resolve_jobs "${JOBS:-}" "cpu" 8 0)"
+  naoko_ui_phase "Compiling src/main.sh & parallel Base85 DEFLATE configs into ./naoko (threads: ${jobs})"
+  naoko_compress_compile_main "${root}" "${jobs}" | naoko_core_write_export_file "${root}/naoko" 0755 || {
+    rm -f -- "${root}/naoko"; naoko_core_log_err "Monolithic compilation from src/main.sh failed."; return 1
+  }
+  bash -n "${root}/naoko" || { rm -f -- "${root}/naoko"; naoko_core_log_err "Syntax validation failed on ./naoko."; return 1; }
+  chmod 0755 "${root}/naoko"
+  naoko_ui_phase "Built standalone monolithic binary ./naoko"
+}
+
+naoko_cfg_make_check() {
+  local root="${1:-}" iso_d="" rc=0
+  [[ -n "${root}" ]] || root="$(naoko_cfg_resolve_root)" || return 1
+  if [[ ! -f "${root}/naoko" || ! -x "${root}/naoko" || -L "${root}/naoko" ]]; then
+    printf '[ERROR] ./naoko is missing or not executable. Run ./configure && make first.\n' >&2
+    return 1
+  fi
+  naoko_cfg_load_src_libs "${root}" || return 1
+  naoko_ui_init "${NAOKO_BUILD_QUIET:-0}"
+  iso_d="$(naoko_core_mktemp_dir)" || return 1
+  cp -- "${root}/naoko" "${iso_d}/naoko" || { naoko_core_cleanup_dir "${iso_d}" || true; return 1; }
+  chmod 0755 "${iso_d}/naoko"
+  naoko_ui_phase "Running full TAP v13 verification harness against isolated ./naoko"
+  bash "${root}/src/harness/akagi.sh" --bin "${iso_d}/naoko" --skip-tests=none || rc=$?
+  naoko_core_cleanup_dir "${iso_d}" || true
+  return "${rc}"
+}
+
+naoko_cfg_resolve_install_dir() {
+  local bin_dir="${BINDIR:-}" rem="" seg="" has_ulb=0 first_p="" d=""
+  if [[ -z "${bin_dir}" ]]; then
+    rem="${PATH:-}:"
+    while [[ -n "${rem}" ]]; do
+      seg="${rem%%:*}"; rem="${rem#*:}"
+      while [[ "${seg}" == */ && "${seg}" != "/" ]]; do seg="${seg%/}"; done
+      case "${seg}" in
+        /usr/local/bin|/usr/bin|/bin)
+          if [[ -d "${seg}" ]]; then
+            [[ "${seg}" == "/usr/local/bin" ]] && has_ulb=1
+            [[ -n "${first_p}" ]] || first_p="${seg}"
+          fi ;;
+      esac
+    done
+    if [[ "${has_ulb}" -eq 1 && -d "/usr/local/bin" ]]; then
+      bin_dir="/usr/local/bin"
+    elif [[ -n "${first_p}" ]]; then
+      bin_dir="${first_p}"
+    else
+      for d in /usr/local/bin /usr/bin /bin; do
+        if [[ -d "${d}" ]]; then bin_dir="${d}"; break; fi
+      done
+      [[ -n "${bin_dir}" ]] || bin_dir="/usr/local/bin"
+    fi
+  fi
+  printf '%s\n' "${DESTDIR:+${DESTDIR%/}}${bin_dir}"
+}
+
+naoko_cfg_make_install() {
+  local root="${1:-}" inst_dir="" probe=""
+  [[ -n "${root}" ]] || root="$(naoko_cfg_resolve_root)" || return 1
+  if [[ ! -f "${root}/naoko" || ! -x "${root}/naoko" || -L "${root}/naoko" ]]; then
+    printf '[ERROR] ./naoko is missing or not executable. Run ./configure && make first.\n' >&2
+    return 1
+  fi
+  inst_dir="$(naoko_cfg_resolve_install_dir)"
+  if [[ -n "${DESTDIR:-}" && ! -d "${inst_dir}" ]]; then
+    mkdir -p -- "${inst_dir}" 2>/dev/null || true
+  fi
+  probe="${inst_dir%/}/.naoko_inst_probe.$$"
+  if [[ ! -d "${inst_dir}" || ! -w "${inst_dir}" ]] || ! ( set -C; umask 077; : > "${probe}" ) 2>/dev/null; then
+    printf '[ERROR] Insufficient permissions to install ./naoko into %s. Run: sudo make install\n' "${inst_dir}" >&2
+    return 1
+  fi
+  rm -f -- "${probe}"
+  if ! cp -f -- "${root}/naoko" "${inst_dir%/}/naoko" 2>/dev/null || ! chmod 0755 "${inst_dir%/}/naoko" 2>/dev/null; then
+    printf '[ERROR] Insufficient permissions to install ./naoko into %s. Run: sudo make install\n' "${inst_dir}" >&2
+    return 1
+  fi
+  naoko_cfg_load_src_libs "${root}" || return 1
+  naoko_ui_init "${NAOKO_BUILD_QUIET:-0}"
+  naoko_ui_phase "Installed ./naoko -> ${inst_dir%/}/naoko (mode 0755)"
+}
+
+naoko_cfg_main() {
+  local skip_spec="none" raw_skip="none" has_skip=0 root="" manifest="" n_files=0
+  root="$(naoko_cfg_resolve_root)" || { printf '[ERROR] Cannot resolve repository root.\n' >&2; return 1; }
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -h|--help) naoko_cfg_usage "${root}"; return 0 ;;
+      --skip-tests=*) raw_skip="${1#--skip-tests=}"; has_skip=1; shift ;;
+      --skip-tests)
+        if [[ $# -lt 2 ]]; then printf '[ERROR] Missing argument for --skip-tests\n' >&2; return 2; fi
+        raw_skip="$2"; has_skip=1; shift 2 ;;
+      *) printf '[ERROR] Unknown configure option: %s\n' "$1" >&2; return 2 ;;
+    esac
+  done
+  naoko_cfg_check_prereqs "${root}" || return 1
+  if [[ "${has_skip}" -eq 1 ]]; then
+    skip_spec="$(bash "${root}/src/harness/akagi.sh" --validate-skip="${raw_skip}")" || return 2
+  fi
+  rm -f -- "${root}/config.status"
+  naoko_cfg_load_src_libs "${root}" || return 1
+  naoko_ui_init 0
+  naoko_ui_phase "Running naoko verification harness (target: src/main.sh, skip_tests: ${skip_spec})"
+  if ! bash "${root}/src/harness/akagi.sh" --bin "${root}/src/main.sh" --skip-tests="${skip_spec}"; then
+    rm -f -- "${root}/config.status"
+    naoko_core_log_err "Verification failed; config.status was not generated."
+    return 1
+  fi
+  naoko_ui_phase "Computing pure-awk FIPS 180-4 SHA-256 source attestation"
+  manifest="$(naoko_crypto_attest_tree "${root}")" || {
+    rm -f -- "${root}/config.status"; naoko_core_log_err "Failed to compute SHA-256 attestation over src/."; return 1
+  }
+  n_files="$(printf '%s\n' "${manifest}" | LC_ALL=C awk 'NF > 0 { c++ } END { printf "%d", c + 0 }')"
+  printf '# NAOKO_ATTEST_V1\n# skip_tests: %s\n%s\n' "${skip_spec}" "${manifest}" \
+    | naoko_core_write_export_file "${root}/config.status" 0644 || {
+    rm -f -- "${root}/config.status"; naoko_core_log_err "Failed to write config.status."; return 1
+  }
+  naoko_ui_phase "Configuration complete: wrote config.status (${n_files} files attested)"
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  naoko_cfg_main "$@"
+fi

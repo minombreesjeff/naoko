@@ -474,4 +474,5 @@ temp/
 *.swp
 *.swo
 
+config.status
 bitch/

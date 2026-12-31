@@ -23,8 +23,25 @@ akagi_resolve_repo_root() {
 REPO_ROOT="$(akagi_resolve_repo_root)"
 readonly REPO_ROOT
 
+readonly _AKAGI_VALID_SUITES="static,core,math,json,tabular,session_http,models_e2e,discovery,web_snippets,live_cookies,audit_p13_p17,audit_p18_p21,wave1_parsers,wave1_security,phase2_diet,phase25_hardening,phase3_pure_ram,phase3_kernels,phase4_parallel,phase4_ui,phase45_hardening,abort_on_error"
 _AKAGI_BIN_OVERRIDE="${NAOKO_TEST_BIN:-}"
 _AKAGI_SKIP_LIST="none"
+
+akagi_validate_skip_list() {
+  local spec="${1:-}" rem="" tok=""
+  [[ -n "${spec}" ]] || { printf '[ERROR] Empty --skip-tests specification.\n' >&2; return 2; }
+  if [[ "${spec}" == "none" ]]; then printf 'none\n'; return 0; fi
+  if [[ "${spec}" == "all" ]]; then _AKAGI_SKIP_LIST="${_AKAGI_VALID_SUITES}"; printf 'all\n'; return 0; fi
+  case "${spec}" in *,|,*|*,,*) printf '[ERROR] Malformed --skip-tests list: %s\n' "${spec}" >&2; return 2 ;; esac
+  rem="${spec}"
+  while [[ -n "${rem}" ]]; do
+    case "${rem}" in *,*) tok="${rem%%,*}"; rem="${rem#*,}" ;; *) tok="${rem}"; rem="" ;; esac
+    case ",${_AKAGI_VALID_SUITES}," in *,"${tok}",*) ;;
+      *) printf '[ERROR] Unknown test suite in --skip-tests: %s\n' "${tok}" >&2; return 2 ;; esac
+  done
+  printf '%s\n' "${spec}"
+  return 0
+}
 
 akagi_parse_args() {
   while [[ $# -gt 0 ]]; do
@@ -33,13 +50,15 @@ akagi_parse_args() {
       --bin) [[ $# -ge 2 ]] || return 2; _AKAGI_BIN_OVERRIDE="$2"; shift 2 ;;
       --skip-tests=*) _AKAGI_SKIP_LIST="${1#--skip-tests=}"; shift ;;
       --skip-tests) [[ $# -ge 2 ]] || return 2; _AKAGI_SKIP_LIST="$2"; shift 2 ;;
+      --list-suites) printf '%s\n' "${_AKAGI_VALID_SUITES}"; exit 0 ;;
+      --validate-skip=*) akagi_validate_skip_list "${1#--validate-skip=}" || return $?; exit 0 ;;
       -h|--help)
-        printf 'Usage: akagi.sh [--bin PATH] [--skip-tests=none|suite1,suite2]\n'
+        printf 'Usage: akagi.sh [--bin PATH] [--skip-tests=none|all|suite1,suite2] [--list-suites]\n'
         exit 0 ;;
       *) printf '[ERROR] Unknown akagi option: %s\n' "$1" >&2; return 2 ;;
     esac
   done
-  return 0
+  akagi_validate_skip_list "${_AKAGI_SKIP_LIST}" >/dev/null
 }
 
 akagi_parse_args "$@"
@@ -154,7 +173,7 @@ akagi_print_banner() {
 akagi_suite_static_and_config() {
   local f="" bname="" bad_fn="" f_cnt=""
   for f in "${_AKAGI_TARGET_BIN}" "${REPO_ROOT}/src/main.sh" "${REPO_ROOT}/src/frontend.sh" \
-       "${REPO_ROOT}/src/harness/akagi.sh" \
+       "${REPO_ROOT}/configure" "${REPO_ROOT}/src/harness/akagi.sh" \
        "${REPO_ROOT}/src/lib/core.sh" "${REPO_ROOT}/src/lib/crypto.sh" \
        "${REPO_ROOT}/src/lib/compress.sh" "${REPO_ROOT}/src/lib/math.sh" \
        "${REPO_ROOT}/src/lib/json.sh" "${REPO_ROOT}/src/lib/parallel.sh" \
@@ -189,6 +208,79 @@ akagi_suite_static_and_config() {
       printf "%d", rows
     }' "${REPO_ROOT}/src/config/fields.tsv" || true)"
   akagi_assert_eq "config/fields.tsv 74 rows x 17 cols + 26 ASJC + kappa exact" "${f_cnt}" "74"
+  akagi_check_phase5_compiler "${_AKAGI_TMP}"
+  akagi_check_no_spurious_s2_replacement "${_AKAGI_TMP}"
+}
+
+akagi_check_phase5_compiler() {
+  local wdir="$1" fr1="" fr4="" raw_b="" e_b="" p_b="" f_b="" rest="" mk_echo="" cfg_ls=""
+  local s_tree="" s_one="" bws="${1}/p5_bws" iso="${1}/p5_iso" ro_bin="${1}/p5_robin" rw_bin="${1}/p5_rwbin"
+  local rc1=0 rc2=0 rc3=0 rc_i=0 rc_bs=0 inst_err="" out_src="" out_bin="" ext_hit=0
+  fr1="$(naoko_compress_pack_parallel 1 "ENGINES:${REPO_ROOT}/src/config/engines.json" "PROMPTS:${REPO_ROOT}/src/config/prompts.json" "FIELDS:${REPO_ROOT}/src/config/fields.tsv")"
+  fr4="$(naoko_compress_pack_parallel 4 "ENGINES:${REPO_ROOT}/src/config/engines.json" "PROMPTS:${REPO_ROOT}/src/config/prompts.json" "FIELDS:${REPO_ROOT}/src/config/fields.tsv")"
+  raw_b="$(printf '%s\n' "${fr4}" | naoko_compress_unpack_bundle "ENGINES,PROMPTS,FIELDS")"
+  e_b="${raw_b%%$'\n'__NAOKO_CFG_SEP_1__$'\n'*}"; while [[ "${e_b}" == *$'\n' ]]; do e_b="${e_b%$'\n'}"; done
+  rest="${raw_b#*$'\n'__NAOKO_CFG_SEP_1__$'\n'}"
+  p_b="${rest%%$'\n'__NAOKO_CFG_SEP_2__$'\n'*}"; while [[ "${p_b}" == *$'\n' ]]; do p_b="${p_b%$'\n'}"; done
+  f_b="${rest#*$'\n'__NAOKO_CFG_SEP_2__$'\n'}"
+  akagi_assert_eq "Phase 5 parallel 8KiB Base85-DEFLATE (-j1 == -j4) & dynamic bundle unpack" \
+    "$([[ "${fr1}" == "${fr4}" && "${e_b}" == "$(cat < "${REPO_ROOT}/src/config/engines.json")" && "${p_b}" == "$(cat < "${REPO_ROOT}/src/config/prompts.json")" && "${f_b}" == "$(cat < "${REPO_ROOT}/src/config/fields.tsv")" ]] && printf 'ok' || printf 'bad')" "ok"
+  if printf '%s\n' "${fr4%%$'\n'*}" | naoko_compress_unpack_bundle "ENGINES,PROMPTS,FIELDS" >/dev/null 2>&1; then
+    akagi_fail "Phase 5 bundle unpacker rejects truncated frame stream (S5)"
+  else akagi_ok "Phase 5 bundle unpacker rejects truncated frame stream (S5)"; fi
+  s_tree="$(naoko_crypto_attest_tree "${REPO_ROOT}" | LC_ALL=C awk '$2 == "src/main.sh" { print $1 }')"
+  s_one="$(naoko_crypto_sha256_file "${REPO_ROOT}/src/main.sh")"
+  akagi_assert_eq "Phase 5 naoko_crypto_attest_tree SHA-256 matches single-file digest" "${s_tree}" "${s_one}"
+  if [[ -f "${REPO_ROOT}/Makefile" ]]; then
+    mk_echo="$(LC_ALL=C awk '!/^[[:space:]]*#/ && /(^|[^A-Za-z0-9_.-])echo([^A-Za-z0-9_.-]|$)/ { print NR }' "${REPO_ROOT}/Makefile")"
+    akagi_assert_eq "Makefile zero-echo discipline" "${mk_echo}" ""
+  fi
+  [[ -f "${REPO_ROOT}/configure" ]] || return 0
+  cfg_ls="$(bash "${REPO_ROOT}/configure" --help)"
+  rc_bs=0; bash "${REPO_ROOT}/configure" --skip-tests=nonexistent_suite >/dev/null 2>&1 || rc_bs=$?
+  akagi_assert_eq "configure inherits --list-suites & --validate-skip from akagi.sh at runtime" \
+    "${rc_bs}:$([[ "${cfg_ls}" == *"${_AKAGI_VALID_SUITES}"* ]] && printf 'ok' || printf 'bad')" "2:ok"
+  mkdir -p "${bws}" "${iso}" "${ro_bin}" "${rw_bin}"
+  cp -R "${REPO_ROOT}/src" "${bws}/src"; cp "${REPO_ROOT}/configure" "${bws}/configure"; chmod 0755 "${bws}/configure"
+  rc1=0; ( source "${bws}/configure"; NAOKO_BUILD_QUIET=1 naoko_cfg_make_all "${bws}" ) >/dev/null 2>&1 || rc1=$?
+  bash "${bws}/configure" --skip-tests=all >/dev/null 2>&1
+  printf '# rogue\n' > "${bws}/src/lib/unattested_rogue.sh"
+  rc2=0; ( source "${bws}/configure"; NAOKO_BUILD_QUIET=1 naoko_cfg_make_all "${bws}" ) >/dev/null 2>&1 || rc2=$?
+  rm -f -- "${bws}/src/lib/unattested_rogue.sh"
+  printf 'readonly _NAOKO_DYN_EXT_MARKER=1\n' > "${bws}/src/lib/dyn_ext.sh"
+  LC_ALL=C awk '/^naoko_main / { print "source \"${NAOKO_SRC_DIR}/lib/dyn_ext.sh\"" } { print }' "${REPO_ROOT}/src/main.sh" > "${bws}/src/main.sh"
+  bash "${bws}/configure" --skip-tests=all >/dev/null 2>&1
+  ( source "${bws}/configure"; NAOKO_BUILD_QUIET=1 naoko_cfg_make_all "${bws}" ) >/dev/null 2>&1 || rc3=$?
+  cp "${bws}/naoko" "${iso}/naoko"
+  if LC_ALL=C grep -Fq 'readonly _NAOKO_DYN_EXT_MARKER=1' "${iso}/naoko"; then ext_hit=1; fi
+  printf 'ID,Year,Cited by,Document Type\nW1,2024,18,Article\n' > "${wdir}/p5_min.csv"
+  out_src="$(NAOKO_CURRENT_YEAR=2026 NO_COLOR=1 bash "${REPO_ROOT}/src/main.sh" "Paul Dirac" --from-file "${wdir}/p5_min.csv" --field theoretical_physics --years 6 --mc-runs 100 --seed 11 --json -q)"
+  out_bin="$(NAOKO_CURRENT_YEAR=2026 NO_COLOR=1 "${iso}/naoko" "Paul Dirac" --from-file "${wdir}/p5_min.csv" --field theoretical_physics --years 6 --mc-runs 100 --seed 11 --json -q)"
+  chmod 500 "${ro_bin}"
+  rc_i=0; inst_err="$( ( source "${bws}/configure"; BINDIR="${ro_bin}" NAOKO_BUILD_QUIET=1 naoko_cfg_make_install "${bws}" ) 2>&1 >/dev/null )" || rc_i=$?
+  chmod 700 "${ro_bin}"
+  ( source "${bws}/configure"; BINDIR="${rw_bin}" NAOKO_BUILD_QUIET=1 naoko_cfg_make_install "${bws}" ) >/dev/null 2>&1
+  akagi_assert_eq "Phase 5 attested compiler, dynamic src/main.sh inheritance & install guard" \
+    "${rc1}:${rc2}:${rc3}:${rc_i}:${ext_hit}:$([[ "${out_bin}" == "${out_src}" && -x "${rw_bin}/naoko" && "${inst_err}" == *"sudo make install"* ]] && printf 'ok' || printf 'bad')" \
+    "1:1:0:1:1:ok"
+}
+
+akagi_check_no_spurious_s2_replacement() {
+  local wdir="$1" scurl="${1}/s2dup_curl.sh" j_one="" cnt_one=""
+  { printf '#!/usr/bin/env bash\nif [[ "${1:-}" == "--help" ]]; then printf "%%s\\n" "--proto --tlsv1.2 --resolve"; exit 0; fi\n%s\n' "${_AK_MCURL_HDR}"
+    printf '%s\n' 'cfg="$(cat)"' \
+      'case "${cfg}" in' \
+      '  *"authors?search=Elena%20Rostova"*"page=1"*) _m_out 200 "{\"results\":[{\"id\":\"https://openalex.org/A101\",\"display_name\":\"Elena Rostova\",\"last_known_institutions\":[{\"display_name\":\"ETH Zurich\",\"country_code\":\"CH\"}],\"works_count\":2,\"cited_by_count\":25,\"summary_stats\":{\"h_index\":2},\"topics\":[{\"display_name\":\"Quantum\",\"field\":{\"id\":\"https://openalex.org/fields/31\"}}]}]}" ;;' \
+      '  *"authors?search=Elena%20Rostova"*) _m_out 200 "{\"results\":[]}" ;;' \
+      '  *"author/search?query=Elena%20Rostova"*) _m_out 200 "{\"data\":[{\"authorId\":\"999\",\"name\":\"Elena Rostova\",\"paperCount\":2,\"citationCount\":18,\"hIndex\":2}]}" ;;' \
+      '  *"filter=author.id:A101"*) _m_out 200 "{\"results\":[{\"id\":\"https://openalex.org/W1\",\"publication_year\":2023,\"cited_by_count\":18,\"type\":\"article\",\"primary_location\":{\"source\":{\"display_name\":\"PRX Quantum\"}},\"primary_topic\":{\"display_name\":\"qubits\",\"field\":{\"id\":\"https://openalex.org/fields/31\"}}},{\"id\":\"https://openalex.org/W2\",\"publication_year\":2025,\"cited_by_count\":7,\"type\":\"article\",\"primary_location\":{\"source\":{\"display_name\":\"Quantum\"}},\"primary_topic\":{\"display_name\":\"qubits\",\"field\":{\"id\":\"https://openalex.org/fields/31\"}}}]}" ;;' \
+      '  *"author/999/papers"*) _m_out 200 "{\"data\":[{\"paperId\":\"S1\",\"year\":2023,\"citationCount\":18,\"venue\":\"Quantum\",\"title\":\"Q\"}]}" ;;' \
+      'esac; _m_out 404 "{}"'; } > "${scurl}"
+  chmod +x "${scurl}"
+  j_one="$(NAOKO_CURL_BIN="${scurl}" NAOKO_HTTP_MOCK_DNS_IP="104.18.12.34" NAOKO_HTTP_FAST_TEST=1 \
+    NAOKO_CURRENT_YEAR=2026 NO_COLOR=1 bash "${_AKAGI_TARGET_BIN}" "Elena Rostova" -k 5 --no-llm --years 6 --mc-runs 100 --json -q)"
+  cnt_one="$(printf '%s\n' "${j_one}" | naoko_json_get ".count" -)"
+  akagi_assert_eq "unique 1-profile OpenAlex result does not spill into S2 duplicate when k=5" "${cnt_one}" "1"
 }
 
 akagi_suite_core() {

@@ -125,11 +125,11 @@ function _cs2_finish(   rem_b, i, B, n_pad, tot_bits, hi_bits, lo_bits, off, t) 
     }
     _cs2_blk()
   }
-  printf "%s%s%s%s%s%s%s%s\n", _cx_fmt32(H[0]), _cx_fmt32(H[1]), _cx_fmt32(H[2]), _cx_fmt32(H[3]), _cx_fmt32(H[4]), _cx_fmt32(H[5]), _cx_fmt32(H[6]), _cx_fmt32(H[7])
+  printf "%s%s%s%s%s%s%s%s%s\n", _cx_fmt32(H[0]), _cx_fmt32(H[1]), _cx_fmt32(H[2]), _cx_fmt32(H[3]), _cx_fmt32(H[4]), _cx_fmt32(H[5]), _cx_fmt32(H[6]), _cx_fmt32(H[7]), (cur_rel != "" ? ("  " cur_rel) : "")
 }
 BEGIN {
   _cs2_init()
-  HB = ""; TOT_B = 0; err_code = 0; done_str = 0
+  HB = ""; TOT_B = 0; err_code = 0; done_str = 0; cur_rel = ""
   if (mode == "str") {
     s = ENVIRON["_NCX_STR"]; slen = length(s)
     for (i = 1; i <= slen; i++) {
@@ -147,9 +147,23 @@ mode == "hex" {
   HB = HB line
   if (length(HB) >= 128) { _cs2_feed_hex() }
 }
+mode == "attest" {
+  if (substr($0, 1, 6) == "@FILE\t") {
+    if (cur_rel != "") { _cs2_finish() }
+    cur_rel = substr($0, 7)
+    hh = "6a09e667bb67ae853c6ef372a54ff53a510e527f9b05688c1f83d9ab5be0cd19"
+    for (i = 0; i < 8; i++) { H[i] = _cx_hex32(substr(hh, i * 8 + 1, 8)) }
+    HB = ""; TOT_B = 0; next
+  }
+  line = tolower($0); gsub(/[[:space:]]/, "", line)
+  if (line !~ /^[0-9a-f]*$/) { err_code = 2; exit 2 }
+  HB = HB line
+  if (length(HB) >= 128) { _cs2_feed_hex() }
+}
 END {
   if (err_code != 0) { exit err_code }
   if (!done_str && mode == "hex") { _cs2_finish() }
+  if (mode == "attest") { if (cur_rel == "") exit 2; _cs2_finish() }
 }
 '
 
@@ -471,4 +485,37 @@ naoko_crypto_aes128_cbc_batch() {
     return 0
   fi
   return "${rc}"
+}
+
+naoko_crypto_list_src_rel() {
+  local root="${1:-.}" f="" rel="" raw=""
+  [[ -f "${root}/src/main.sh" && -f "${root}/src/frontend.sh" ]] || return 1
+  for f in "${root}"/src/*.sh "${root}"/src/lib/* "${root}"/src/config/*; do
+    [[ -e "${f}" || -L "${f}" ]] || continue
+    [[ -f "${f}" && -r "${f}" && ! -L "${f}" ]] || return 1
+    rel="${f#"${root%/}/"}"
+    raw="${raw:+${raw}$'\n'}${rel}"
+  done
+  [[ -n "${raw}" ]] || return 1
+  printf '%s\n' "${raw}" | LC_ALL=C awk '
+    NF > 0 && !seen[$0]++ {
+      n++; j = n
+      while (j > 1 && ord[j - 1] > $0) { ord[j] = ord[j - 1]; j-- }
+      ord[j] = $0
+    }
+    END { if (n < 1) exit 1; for (i = 1; i <= n; i++) print ord[i] }'
+}
+
+naoko_crypto_attest_tree() {
+  local root="${1:-.}" rel_list="" rem="" rel=""
+  rel_list="$(naoko_crypto_list_src_rel "${root}")" || return 1
+  rem="${rel_list}"
+  {
+    while [[ -n "${rem}" ]]; do
+      case "${rem}" in *$'\n'*) rel="${rem%%$'\n'*}"; rem="${rem#*$'\n'}" ;; *) rel="${rem}"; rem="" ;; esac
+      [[ -n "${rel}" ]] || continue
+      printf '@FILE\t%s\n' "${rel}"
+      LC_ALL=C od -An -v -tx1 < "${root%/}/${rel}" 2>/dev/null || exit 1
+    done
+  } | LC_ALL=C awk -v mode="attest" "${_NAOKO_CRYPTO_AWK_KERNEL}${_NAOKO_CRYPTO_AWK_SHA256}"
 }
