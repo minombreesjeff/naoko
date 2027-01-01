@@ -28,8 +28,6 @@ Writing the entire numerical, JSON, XML/XLSX, PKZIP/DEFLATE, SHA-256/AES-128, an
 
 ## 1. Quick-Start Cheat Sheet & Feature Evisceration
 
-### 1.0. Attested Build, Verification & Installation (`./configure && make`)
-
 `naoko` develops modularly under `src/` (runnable directly via `./src/main.sh`) and compiles into a single self-contained, pure-RAM monolithic executable `./naoko` (with `src/config/*` packed inside parallel RFC 1951 `DEFLATE` + `Base85` + `CRC-32` frames) only after passing cryptographic source attestation:
 
 ```bash
