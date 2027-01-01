@@ -2,6 +2,8 @@
 
 > *" scientia potentia est — mostly the power to quantify your own inadequacy in IEEE-754 double precision. "*
 
+<img width="640" height="640" alt="naoko" src="https://github.com/user-attachments/assets/83856bf5-2f7b-49d5-9235-8b0d014bf14e" />
+
 `naoko` is a zero-dependency, monolithic UNIX command-line scientometric and psychometric projection engine written in pure **`bash-ism`**.
 
 This tool was created for cyber-stalking your own personal *femme fatale* PhD crush — written by some college dropout who barely finished high school.
