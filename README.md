@@ -115,7 +115,7 @@ export OPENAI_API_KEY="sk-proj-..."
 
 By default on ambiguous name queries, `naoko` maintains a deduplicated discovery reserve pool and automatically replaces any candidate whose works retrieval fails after retries; passing `--abort-on-error` (always active on exact `--orcid` / `--openalex` lookups) terminates the batch immediately on any candidate error. When a single profile exhibits high cross-domain Shannon entropy (`H >= 0.52`) and disjoint co-author graphs (`Jaccard <= 0.06`), `naoko` automatically splits the works into `[homonym-split #1]` and `[homonym-split #2]` before running the math engine.
 
-### 1.4. Deterministic Snapshots: Freeze Today, Replay Offline Forever (like your eggs bitch)
+### 1.4. Deterministic Snapshots: Freeze Today, Replay Offline Forever (like your eggs🥚🐣🍳⏲️🍆 bitch)
 
 Capture an `0600` snapshot bundle (`# NAOKO_SNAPSHOT_V1`) once, then re-evaluate different time horizons, custom PRNG seeds, or export formats completely offline with zero network calls:
 
